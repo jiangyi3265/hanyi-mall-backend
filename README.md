@@ -37,6 +37,35 @@ java -jar ruoyi-admin/target/ruoyi-admin.jar
 
 默认服务端口为 8080。可从本机访问 `http://127.0.0.1:8080/captchaImage` 检查接口。
 
+## 三端协作开发
+
+整套项目包含三个仓库。首次联调时，在同一个空目录执行下面的命令。目录名用于跨端测试和联合打包，保留命令末尾的目录名即可。
+
+```bash
+git clone https://github.com/jiangyi3265/hanyi-mall-backend.git RuoYi-Vue
+git clone https://github.com/jiangyi3265/hanyi-mall-admin.git RuoYi-Vue3
+git clone https://github.com/jiangyi3265/hanyi-mall-app.git 拍卖
+```
+
+准备 Node.js 22.12+、JDK 17、Maven 3.9 和 Python 3.10+。在管理后台目录把 `.env.production.example` 复制为 `.env.production`，然后进入后端目录执行：
+
+```bash
+cd RuoYi-Vue
+python scripts/build-release.py
+```
+
+脚本安装两个前端的锁定依赖，运行跨端业务检查，编译 H5、管理后台和后端，在本仓库的 `release/` 下生成带 SHA-256 清单的交付包。微信小程序独立构建，命令见[用户端快速启动](https://github.com/jiangyi3265/hanyi-mall-app#快速启动)。
+
+本机联调另需在独立的 MySQL 实例中准备空库 `hanyi_local` 和有权限的开发账号，启动本机 Redis 并预留 13 号库。执行下列命令初始化一次；如果已经按上方单后端流程初始化过数据库，请使用另一个空的本机实例。脚本会交互读取开发账号密码、设置后台管理员密码，并将本机配置保存到 Git 忽略的 `runtime/local-deploy/`。
+
+```bash
+python -m pip install -r deploy/requirements.txt psutil
+python scripts/run-local.py init --db-user hanyi_local_app
+python scripts/run-local.py start
+```
+
+打开商城 `http://127.0.0.1:5188/`，管理后台地址为 `http://127.0.0.1:5188/admin/`。Windows 也可以在后端目录双击 `start-local.cmd` 和 `stop-local.cmd` 启停，其他平台使用 `python scripts/run-local.py stop`。音视频转码功能需要 FFmpeg。
+
 ## 项目结构
 
 | 路径 | 用途 |
