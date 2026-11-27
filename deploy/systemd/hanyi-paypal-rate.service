@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh public daily CNY/USD reference (no markup)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=www
+Group=www
+ExecStart=/usr/bin/python3 /srv/yanzhiyaji/paypal-rate-refresh.py --output /var/lib/hanyi-paypal/paypal-rate.properties
+NoNewPrivileges=true
+PrivateTmp=true

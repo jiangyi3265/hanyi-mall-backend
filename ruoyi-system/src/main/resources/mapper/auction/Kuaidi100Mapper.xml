@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.Kuaidi100Mapper">
+    <sql id="shipmentColumns">
+        s.shipment_id AS shipmentId, s.order_id AS orderId, s.carrier_code AS carrierCode,
+        s.carrier_name AS carrierName, s.tracking_no AS trackingNo,
+        CAST(s.trace_json AS CHAR) AS traceJson, s.trace_state AS traceState,
+        s.trace_message AS traceMessage, s.provider_salt AS providerSalt,
+        s.subscription_status AS subscriptionStatus, s.last_queried_at AS lastQueriedAt,
+        s.last_pushed_at AS lastPushedAt, s.shipped_at AS shippedAt, s.updated_at AS updatedAt,
+        CAST(o.address_snapshot AS CHAR) AS addressSnapshot, o.status AS orderStatus
+    </sql>
+
+    <select id="selectShipment" resultType="map">
+        SELECT <include refid="shipmentColumns"/>
+        FROM auc_shipment s JOIN auc_order o ON o.order_id=s.order_id
+        WHERE s.order_id=#{orderId} LIMIT 1
+    </select>
+
+    <select id="selectShipmentById" resultType="map">
+        SELECT <include refid="shipmentColumns"/>
+        FROM auc_shipment s JOIN auc_order o ON o.order_id=s.order_id
+        WHERE s.shipment_id=#{shipmentId} LIMIT 1
+    </select>
+
+    <select id="selectShipmentByTracking" resultType="map">
+        SELECT <include refid="shipmentColumns"/>
+        FROM auc_shipment s JOIN auc_order o ON o.order_id=s.order_id
+        WHERE s.carrier_code=#{carrierCode} AND s.tracking_no=#{trackingNo}
+        ORDER BY s.shipment_id DESC LIMIT 1
+    </select>
+
+    <select id="selectDueShipments" resultType="map">
+        SELECT <include refid="shipmentColumns"/>
+        FROM auc_shipment s JOIN auc_order o ON o.order_id=s.order_id
+        WHERE o.status IN ('shipped','received')
+          AND (s.trace_state IS NULL OR s.trace_state NOT IN ('3','signed','shutdown'))
+          AND (s.last_queried_at IS NULL OR s.last_queried_at &lt; DATE_SUB(NOW(), INTERVAL 30 MINUTE))
+        ORDER BY COALESCE(s.last_queried_at, s.shipped_at), s.shipment_id
+        LIMIT #{limit}
+    </select>
+
+    <update id="claimQuery">
+        UPDATE auc_shipment SET last_queried_at=NOW()
+        WHERE shipment_id=#{shipmentId}
+          AND (last_queried_at IS NULL OR last_queried_at &lt; DATE_SUB(NOW(), INTERVAL 30 MINUTE))
+          AND (trace_state IS NULL OR trace_state NOT IN ('3','signed','shutdown'))
+    </update>
+
+    <update id="updateSubscription" parameterType="map">
+        UPDATE auc_shipment
+        SET provider_salt=#{providerSalt}, subscription_status=#{subscriptionStatus}, updated_at=NOW()
+        WHERE shipment_id=#{shipmentId}
+    </update>
+
+    <update id="updateTrace" parameterType="map">
+        UPDATE auc_shipment
+        SET trace_json=COALESCE(#{traceJson}, trace_json), trace_state=COALESCE(#{traceState}, trace_state),
+            trace_message=COALESCE(#{traceMessage}, trace_message),
+            last_queried_at=<if test="queried">NOW()</if><if test="!queried">last_queried_at</if>,
+            last_pushed_at=<if test="pushed">NOW()</if><if test="!pushed">last_pushed_at</if>, updated_at=NOW()
+        WHERE shipment_id=#{shipmentId}
+    </update>
+</mapper>

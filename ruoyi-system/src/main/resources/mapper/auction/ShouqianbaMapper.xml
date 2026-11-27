@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.ShouqianbaMapper">
+  <resultMap id="paymentRow" type="java.util.HashMap" autoMapping="true">
+    <result column="createdAt" property="createdAt" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    <result column="updatedAt" property="updatedAt" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    <result column="payableUntil" property="payableUntil" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    <result column="paidAt" property="paidAt" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    <result column="lastCheckedAt" property="lastCheckedAt" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    <result column="leaseUntil" property="leaseUntil" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+  </resultMap>
+  <sql id="columns">payment_no AS paymentNo,order_id AS orderId,order_no AS orderNo,user_id AS userId,
+    merchant_id AS merchantId,environment,expected_terminal_sn AS expectedTerminalSn,
+    amount,status,active_order_id AS activeOrderId,provider_trade_no AS providerTradeNo,channel_trade_no AS channelTradeNo,payway,payable_until AS payableUntil,
+    paid_at AS paidAt,last_checked_at AS lastCheckedAt,lease_until AS leaseUntil,last_error AS lastError,
+    created_at AS createdAt,updated_at AS updatedAt</sql>
+  <select id="storageTables" resultType="int">SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='auc_sqb_payment'</select>
+  <select id="find" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment WHERE payment_no=#{paymentNo}</select>
+  <select id="lock" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment WHERE payment_no=#{paymentNo} FOR UPDATE</select>
+  <select id="active" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment WHERE active_order_id=#{orderId} FOR UPDATE</select>
+  <select id="risk" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment WHERE order_id=#{orderId} AND status='review' ORDER BY created_at DESC LIMIT 1 FOR UPDATE</select>
+  <insert id="insert">INSERT INTO auc_sqb_payment(payment_no,order_id,order_no,user_id,merchant_id,environment,expected_terminal_sn,amount,status,active_order_id,payable_until)
+    VALUES(#{paymentNo},#{orderId},#{orderNo},#{userId},#{merchantId},#{environment},#{expectedTerminalSn},#{amount},#{status},#{activeOrderId},#{payableUntil})</insert>
+  <update id="update">UPDATE auc_sqb_payment SET status=#{status},active_order_id=#{activeOrderId},provider_trade_no=#{providerTradeNo},channel_trade_no=#{channelTradeNo},payway=#{payway},paid_at=#{paidAt},last_checked_at=#{lastCheckedAt},lease_until=#{leaseUntil},last_error=#{lastError} WHERE payment_no=#{paymentNo}</update>
+  <select id="list" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment WHERE 1=1
+    <if test="status != null and status != ''">AND status=#{status}</if>
+    <if test="keyword != null and keyword != ''">AND (payment_no LIKE CONCAT('%',#{keyword},'%') OR order_no LIKE CONCAT('%',#{keyword},'%') OR provider_trade_no=#{keyword})</if>
+    ORDER BY created_at DESC</select>
+  <select id="due" resultMap="paymentRow">SELECT <include refid="columns"/> FROM auc_sqb_payment
+    WHERE environment=#{environment} AND status IN ('pending','completed','review')
+    AND (lease_until IS NULL OR lease_until &lt; NOW())
+    AND (last_checked_at IS NULL OR last_checked_at &lt; DATE_SUB(NOW(),INTERVAL 5 MINUTE))
+    AND (status!='completed' OR paid_at &gt; DATE_SUB(NOW(),INTERVAL 90 DAY))
+    ORDER BY COALESCE(last_checked_at,created_at) LIMIT 20</select>
+</mapper>

@@ -1,0 +1,20 @@
+[Unit]
+Description=Hanyi mall backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/srv/yanzhiyaji
+EnvironmentFile=/etc/yanzhiyaji/yanzhiyaji.env
+ExecStart=/usr/bin/java -Duser.timezone=Asia/Shanghai -Xms256m -Xmx1024m -jar /srv/yanzhiyaji/ruoyi-admin.jar
+Restart=on-failure
+RestartSec=5
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

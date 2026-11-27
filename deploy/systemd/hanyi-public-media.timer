@@ -1,0 +1,10 @@
+[Unit]
+Description=Prepare previews for new catalogue and recently requested public media
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+Unit=hanyi-public-media.service
+
+[Install]
+WantedBy=timers.target

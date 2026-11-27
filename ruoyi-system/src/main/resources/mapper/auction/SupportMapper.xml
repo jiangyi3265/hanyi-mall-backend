@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.SupportMapper">
+  <insert id="ensureThread">INSERT IGNORE INTO auc_support_thread(user_id) VALUES(#{userId})</insert>
+  <select id="lockThread" resultType="map">SELECT user_id,admin_read_id AS adminReadId,last_message_id AS lastMessageId FROM auc_support_thread WHERE user_id=#{userId} FOR UPDATE</select>
+  <!-- ai=false (deployment switch off) selects the pre-AI columns only, so a JAR deployed ahead of 20260918_support_ai.sql still serves the inbox unchanged.
+       source/replyTo/knowledgeId/feedback are what the three ends need to label an AI reply and collect the solved / unsolved signal.
+       operator stays out on purpose: this list reaches customers, and an agent's back office account name is not theirs to see. -->
+  <sql id="messageColumns">message_id AS messageId,user_id AS userId,sender_role AS senderRole,client_key AS clientKey,content,<if test="ai">source,reply_to AS replyTo,knowledge_id AS knowledgeId,feedback,</if>created_at AS createdAt</sql>
+  <sql id="threadColumns">user_id AS userId,last_message_id AS lastMessageId,user_read_id AS userReadId,admin_read_id AS adminReadId,state,state_version AS stateVersion,session_start_id AS sessionStartId,handoff_reason AS handoffReason,assignee,state_changed_at AS stateChangedAt,updated_at AS updatedAt</sql>
+  <select id="findMessage" resultType="map">SELECT <include refid="messageColumns"/> FROM auc_support_message WHERE user_id=#{userId} AND sender_role=#{role} AND client_key=#{key} FOR UPDATE</select>
+  <!-- The optional columns stay out of the statement when absent, so a caller that still passes the five legacy keys writes exactly the same row as before (source falls back to the 'human' column default). -->
+  <insert id="insertMessage" useGeneratedKeys="true" keyProperty="messageId">
+    INSERT INTO auc_support_message(user_id,sender_role,operator,client_key,content<if test="source != null">,source</if><if test="replyTo != null">,reply_to</if><if test="knowledgeId != null">,knowledge_id</if>)
+    VALUES(#{userId},#{role},#{operator},#{key},#{content}<if test="source != null">,#{source}</if><if test="replyTo != null">,#{replyTo}</if><if test="knowledgeId != null">,#{knowledgeId}</if>)
+  </insert>
+  <update id="updateLast">UPDATE auc_support_thread SET last_message_id=#{messageId},updated_at=NOW() WHERE user_id=#{userId}</update>
+  <select id="messages" resultType="map">
+    SELECT <include refid="messageColumns"/> FROM auc_support_message WHERE user_id=#{userId}
+    <if test="afterId != null">AND message_id &gt; #{afterId}</if>
+    <if test="beforeId != null">AND message_id &lt; #{beforeId}</if>
+    ORDER BY message_id <choose><when test="afterId != null">ASC</when><otherwise>DESC</otherwise></choose> LIMIT 51
+  </select>
+  <select id="historySince" resultType="map"><bind name="ai" value="true"/>SELECT <include refid="messageColumns"/> FROM auc_support_message WHERE user_id=#{userId} AND message_id &gt;= #{sinceId} ORDER BY message_id LIMIT #{limit}</select>
+  <update id="markRead">
+    UPDATE auc_support_thread SET
+    <choose><when test="role == 'admin'">admin_read_id=GREATEST(admin_read_id,#{messageId})</when><otherwise>user_read_id=GREATEST(user_read_id,#{messageId})</otherwise></choose>
+    WHERE user_id=#{userId} AND EXISTS (SELECT 1 FROM auc_support_message m WHERE m.user_id=#{userId} AND m.message_id=#{messageId})
+  </update>
+  <update id="markFeedback">UPDATE auc_support_message SET feedback=#{value} WHERE message_id=#{messageId} AND user_id=#{userId} AND sender_role='ai'</update>
+  <select id="thread" resultType="map">SELECT <include refid="threadColumns"/> FROM auc_support_thread WHERE user_id=#{userId}</select>
+  <select id="lockThreadState" resultType="map">SELECT <include refid="threadColumns"/> FROM auc_support_thread WHERE user_id=#{userId} FOR UPDATE</select>
+  <!-- state_version is the whole safety story for a reply that was generated minutes ago: a human takeover bumps it, this update then matches no row and the stale AI answer is dropped.
+       A null expectVersion is the deliberate escape hatch for that takeover itself, which must win no matter what the AI worker is doing. -->
+  <update id="updateState">
+    UPDATE auc_support_thread SET state=#{state},state_version=state_version+1,handoff_reason=#{reason},assignee=#{assignee},state_changed_at=NOW()
+    WHERE user_id=#{userId}<if test="expectVersion != null"> AND state_version=#{expectVersion}</if>
+  </update>
+  <!-- Forward only: a late caller cannot drag the consultation boundary back into archived history. -->
+  <update id="startSession">UPDATE auc_support_thread SET session_start_id=#{messageId} WHERE user_id=#{userId} AND session_start_id &lt; #{messageId}</update>
+  <select id="countRoundsSince" resultType="int">SELECT COUNT(*) FROM auc_support_message WHERE user_id=#{userId} AND message_id &gt;= #{sinceId} AND sender_role='ai'</select>
+  <select id="threads" resultType="map">
+    SELECT t.user_id AS userId,u.nickname,u.phone,u.avatar,t.updated_at AS updatedAt,t.last_message_id AS lastMessageId,m.content AS lastMessage,m.sender_role AS senderRole,
+    <if test="ai">t.state,t.state_version AS stateVersion,t.handoff_reason AS handoffReason,t.assignee,t.state_changed_at AS stateChangedAt,</if>
+    (SELECT COUNT(*) FROM auc_support_message unread WHERE unread.user_id=t.user_id AND unread.sender_role='user' AND unread.message_id&gt;t.admin_read_id) AS unreadCount
+    FROM auc_support_thread t JOIN auc_user u ON u.user_id=t.user_id JOIN auc_support_message m ON m.message_id=t.last_message_id
+    <!-- The keyword OR pair is parenthesised now that a second condition can follow it; with the state filter absent the result set is unchanged. -->
+    <where>
+      <if test="keyword != null and keyword != ''">(u.phone LIKE CONCAT('%',#{keyword},'%') OR u.nickname LIKE CONCAT('%',#{keyword},'%'))</if>
+      <if test="ai and state != null and state != ''">AND FIND_IN_SET(t.state,#{state})</if>
+    </where>
+    ORDER BY t.updated_at DESC,t.user_id DESC
+  </select>
+</mapper>

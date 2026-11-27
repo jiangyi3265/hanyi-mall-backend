@@ -1,0 +1,29 @@
+# 生产环境必须以 SPRING_PROFILES_ACTIVE=prod,druid 启动。
+# 数据库与令牌密钥均不提供默认值，缺失时应用会拒绝启动，避免误用本机开发凭据上线。
+spring:
+  devtools:
+    restart:
+      enabled: false
+  datasource:
+    druid:
+      master:
+        url: ${DB_URL}
+        username: ${DB_USERNAME}
+        password: ${DB_PASSWORD}
+      stat-view-servlet:
+        enabled: false
+      filter:
+        wall:
+          config:
+            multi-statement-allow: false
+
+logging:
+  level:
+    com.ruoyi: info
+    org.springframework: warn
+
+token:
+  secret: ${RUOYI_TOKEN_SECRET}
+
+swagger:
+  enabled: ${SWAGGER_ENABLED:false}

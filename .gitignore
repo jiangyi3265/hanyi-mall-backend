@@ -1,0 +1,113 @@
+######################################################################
+# Build Tools
+
+.gradle
+/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+######################################################################
+# IDE
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### JRebel ###
+rebel.xml
+
+### NetBeans ###
+nbproject/private/
+build/*
+nbbuild/
+dist/
+nbdist/
+.nb-gradle/
+
+######################################################################
+# Others
+*.log
+.env
+.env.local
+.env.*.local
+*.xml.versionsBackup
+*.swp
+
+!*/build/*.java
+!*/build/*.html
+!*/build/*.xml
+# Generated output, personal tooling and local runtime state
+node_modules/
+target/
+dist/
+/build/
+unpackage/
+runtime/
+release/
+backups/
+coverage/
+test-results/
+playwright-report/
+.vite/
+__pycache__/
+.idea/
+.vscode/
+*.pyc
+*.log
+*.tmp
+*.bak
+*.dump
+*.sql.gz
+*.db
+*.sqlite*
+*.zip
+*.7z
+*.rar
+*.tar.gz
+*.tsbuildinfo
+Thumbs.db
+.DS_Store
+
+# Local credentials and operator-only configuration
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+!*.env.example
+.npmrc
+.netrc
+.git-credentials
+.ai/
+.ssh/
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+mysql-client.cnf
+terminal.json
+application-local.y*ml
+application-prod.y*ml
+project.private.config.json
+
+# Upstream sample SQL with fixed demo accounts; use deploy/init-database.py.
+/sql/ry_20250522.sql
+
+# Production profile template reads its secrets from the process environment.
+!ruoyi-admin/src/main/resources/application-prod.yml

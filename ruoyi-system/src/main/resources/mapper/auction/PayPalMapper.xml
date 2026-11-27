@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.PayPalMapper">
+  <sql id="columns">payment_no AS paymentNo,order_id AS orderId,order_no AS orderNo,user_id AS userId,merchant_id AS merchantId,
+    environment,expected_merchant_id AS expectedMerchantId,original_amount AS originalAmount,amount,currency,exchange_rate AS rate,
+    rate_updated_at AS rateUpdatedAt,quote_expires_at AS expiresAt,payable_until AS payableUntil,status,active_order_id AS activeOrderId,
+    provider_order_id AS providerOrderId,capture_id AS captureId,refund_id AS refundId,create_request_id AS createRequestId,
+    capture_request_id AS captureRequestId,refund_request_id AS refundRequestId,lease_until AS leaseUntil,
+    capture_started_at AS captureStartedAt,refund_started_at AS refundStartedAt,captured_at AS capturedAt,refunded_at AS refundedAt,
+    last_reconciled_at AS lastReconciledAt,last_error AS lastError,refund_reason AS refundReason,refund_operator AS refundOperator,
+    created_at AS createdAt,updated_at AS updatedAt</sql>
+  <select id="storageTables" resultType="int">SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('auc_paypal_payment','auc_paypal_event')</select>
+  <select id="find" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE payment_no=#{paymentNo}</select>
+  <select id="lock" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE payment_no=#{paymentNo} FOR UPDATE</select>
+  <select id="active" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE active_order_id=#{orderId} FOR UPDATE</select>
+  <select id="risk" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE order_id=#{orderId} AND status IN ('review','refund_pending') ORDER BY created_at DESC LIMIT 1 FOR UPDATE</select>
+  <select id="riskEvent" resultType="string">SELECT event_id FROM auc_paypal_event WHERE environment=#{environment} AND status IN ('pending','review')
+    AND (event_type LIKE 'CUSTOMER.DISPUTE.%' OR event_type IN ('PAYMENT.CAPTURE.REVERSED','PAYMENT.CAPTURE.DENIED','PAYMENT.CAPTURE.DECLINED','PAYMENT.CAPTURE.REFUNDED'))
+    AND ((#{captureId} IS NOT NULL AND JSON_SEARCH(CAST(payload AS JSON),'one',CONCAT('%',#{captureId},'%')) IS NOT NULL)
+      OR (#{providerOrderId} IS NOT NULL AND JSON_SEARCH(CAST(payload AS JSON),'one',#{providerOrderId}) IS NOT NULL)
+      OR JSON_SEARCH(CAST(payload AS JSON),'one',#{paymentNo}) IS NOT NULL)
+    LIMIT 1 FOR UPDATE</select>
+  <select id="byProvider" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE environment=#{environment}
+    AND ((#{providerOrderId} IS NOT NULL AND provider_order_id=#{providerOrderId}) OR (#{captureId} IS NOT NULL AND capture_id=#{captureId}) OR (#{paymentNo} IS NOT NULL AND payment_no=#{paymentNo})) LIMIT 1</select>
+  <insert id="insert">INSERT INTO auc_paypal_payment (payment_no,order_id,order_no,user_id,merchant_id,environment,expected_merchant_id,
+    original_amount,amount,currency,exchange_rate,rate_updated_at,quote_expires_at,payable_until,status,create_request_id,capture_request_id,refund_request_id)
+    VALUES (#{paymentNo},#{orderId},#{orderNo},#{userId},#{merchantId},#{environment},#{expectedMerchantId},#{originalAmount},#{amount},#{currency},#{rate},#{rateUpdatedAt},#{expiresAt},#{payableUntil},#{status},#{createRequestId},#{captureRequestId},#{refundRequestId})</insert>
+  <update id="update">UPDATE auc_paypal_payment SET status=#{status},active_order_id=#{activeOrderId},provider_order_id=#{providerOrderId},capture_id=#{captureId},refund_id=#{refundId},lease_until=#{leaseUntil},capture_started_at=#{captureStartedAt},refund_started_at=#{refundStartedAt},captured_at=#{capturedAt},refunded_at=#{refundedAt},last_reconciled_at=#{lastReconciledAt},last_error=#{lastError},refund_reason=#{refundReason},refund_operator=#{refundOperator} WHERE payment_no=#{paymentNo}</update>
+  <select id="list" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment WHERE 1=1
+    <if test="status != null and status != ''">AND status=#{status}</if>
+    <if test="keyword != null and keyword != ''">AND (payment_no LIKE CONCAT('%',#{keyword},'%') OR order_no LIKE CONCAT('%',#{keyword},'%') OR provider_order_id=#{keyword} OR capture_id=#{keyword})</if>
+    ORDER BY created_at DESC</select>
+  <select id="due" resultType="map">SELECT <include refid="columns"/> FROM auc_paypal_payment
+    WHERE environment=#{environment} AND status IN ('creating','created','capturing','pending','refund_pending','completed')
+    AND (lease_until IS NULL OR lease_until &lt; NOW())
+    AND (last_reconciled_at IS NULL OR last_reconciled_at &lt; DATE_SUB(NOW(), INTERVAL 5 MINUTE))
+    AND (status != 'completed' OR captured_at &gt; DATE_SUB(NOW(), INTERVAL 180 DAY))
+    ORDER BY COALESCE(last_reconciled_at,created_at) LIMIT 20</select>
+  <update id="refundLegacyPayment">UPDATE auc_payment SET status='refunded',updated_at=NOW() WHERE payment_no=#{paymentNo} AND channel='paypal' AND status='success'</update>
+  <insert id="insertEvent">INSERT IGNORE INTO auc_paypal_event(environment,event_id,event_type,payload) VALUES(#{environment},#{eventId},#{eventType},#{payload})</insert>
+  <select id="pendingEvents" resultType="map">SELECT environment,event_id AS eventId,event_type AS eventType,payload,attempts FROM auc_paypal_event WHERE status='pending' AND environment=#{environment} AND (attempts=0 OR updated_at &lt; DATE_SUB(NOW(),INTERVAL 1 MINUTE)) ORDER BY updated_at LIMIT 30</select>
+  <update id="updateEvent">UPDATE auc_paypal_event SET status=#{status},attempts=attempts+1,last_error=#{lastError},updated_at=NOW(3) WHERE environment=#{environment} AND event_id=#{eventId} AND status='pending'</update>
+</mapper>

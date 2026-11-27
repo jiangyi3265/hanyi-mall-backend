@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.SupportAiMapper">
+  <!-- The unique message_id is the only deduplication this queue needs: a retried send() reuses the same message row, so a second task can never exist. -->
+  <insert id="enqueue">INSERT IGNORE INTO auc_support_ai_task(user_id,message_id) VALUES(#{userId},#{messageId})</insert>
+  <!-- Joined on purpose: the worker gets the question and the thread state in one query and holds no connection while the model runs.
+       Both are re-read under the row lock before the answer is written, so what comes out of here is only good enough to decide whether to start. -->
+  <select id="pending" resultType="map">
+    SELECT t.task_id AS taskId,t.user_id AS userId,t.message_id AS messageId,t.attempts,t.created_at AS createdAt,
+      m.content,m.sender_role AS senderRole,th.state,th.state_version AS stateVersion,th.session_start_id AS sessionStartId
+    FROM auc_support_ai_task t JOIN auc_support_message m ON m.message_id=t.message_id JOIN auc_support_thread th ON th.user_id=t.user_id
+    WHERE (t.status IN ('pending','failed') OR (t.status='processing' AND t.retry_at &lt;= NOW()))
+      AND t.attempts &lt; 3 AND (t.retry_at IS NULL OR t.retry_at &lt;= NOW())
+    ORDER BY t.task_id LIMIT #{limit}
+  </select>
+  <!-- Same guard as pending(), so two workers that read the same batch cannot both win the row. Five minutes of lease is far longer than the 25s read timeout a model call gets. -->
+  <update id="claim">
+    UPDATE auc_support_ai_task SET status='processing',lease_token=#{lease},attempts=attempts+1,retry_at=DATE_ADD(NOW(),INTERVAL 5 MINUTE)
+    WHERE task_id=#{taskId} AND attempts &lt; 3
+      AND (status IN ('pending','failed') OR (status='processing' AND retry_at &lt;= NOW()))
+      AND (retry_at IS NULL OR retry_at &lt;= NOW())
+  </update>
+  <!-- FOR UPDATE: a plain read inside the write back transaction would answer from its snapshot and miss a cancel committed while it waited for the thread lock. -->
+  <select id="leased" resultType="int">SELECT COUNT(*) FROM auc_support_ai_task WHERE task_id=#{taskId} AND lease_token=#{lease} AND status='processing' FOR UPDATE</select>
+  <update id="finish">UPDATE auc_support_ai_task SET status='done',retry_at=NULL,lease_token=NULL WHERE task_id=#{taskId} AND lease_token=#{lease}</update>
+  <update id="fail">UPDATE auc_support_ai_task SET status='failed',retry_at=DATE_ADD(NOW(),INTERVAL #{seconds} SECOND),lease_token=NULL WHERE task_id=#{taskId} AND lease_token=#{lease}</update>
+  <update id="skip">UPDATE auc_support_ai_task SET status='skipped',retry_at=NULL,lease_token=NULL WHERE task_id=#{taskId} AND lease_token=#{lease}</update>
+  <update id="cancel">UPDATE auc_support_ai_task SET status='skipped',retry_at=NULL,lease_token=NULL WHERE user_id=#{userId} AND status IN ('pending','processing','failed')</update>
+  <insert id="insertLog">
+    INSERT INTO auc_support_ai_log(user_id,message_id,provider,model,prompt_tokens,completion_tokens,elapsed_ms,result,note)
+    VALUES(IFNULL(#{userId},0),IFNULL(#{messageId},0),#{provider},#{model},IFNULL(#{promptTokens},0),IFNULL(#{completionTokens},0),IFNULL(#{elapsedMs},0),IFNULL(#{result},'ok'),#{note})
+  </insert>
+  <!-- The daily ceiling is metered here rather than in a counter table: the log is written for every call anyway, and a crash cannot leave a reservation behind. -->
+  <select id="usedTokensToday" resultType="long">SELECT COALESCE(SUM(prompt_tokens+completion_tokens),0) FROM auc_support_ai_log WHERE created_at &gt;= CURDATE()</select>
+  <select id="logs" resultType="map">
+    SELECT log_id AS logId,user_id AS userId,message_id AS messageId,provider,model,prompt_tokens AS promptTokens,completion_tokens AS completionTokens,
+      elapsed_ms AS elapsedMs,result,note,created_at AS createdAt
+    FROM auc_support_ai_log
+    <where>
+      <if test="userId != null">user_id=#{userId}</if>
+      <if test="result != null and result != ''">AND result=#{result}</if>
+      <if test="days != null">AND created_at &gt;= DATE_SUB(CURDATE(),INTERVAL #{days} DAY)</if>
+    </where>
+    ORDER BY log_id DESC
+  </select>
+  <select id="usageByDay" resultType="map">
+    SELECT DATE_FORMAT(created_at,'%Y-%m-%d') AS day,COUNT(*) AS total,SUM(result='knowledge') AS knowledge,SUM(result='ok') AS model,SUM(result='failed') AS failed,
+      COALESCE(SUM(prompt_tokens),0) AS promptTokens,COALESCE(SUM(completion_tokens),0) AS completionTokens
+    FROM auc_support_ai_log WHERE created_at &gt;= DATE_SUB(CURDATE(),INTERVAL #{days}-1 DAY)
+    GROUP BY DATE_FORMAT(created_at,'%Y-%m-%d')
+  </select>
+  <select id="handoffsByDay" resultType="map">
+    SELECT DATE_FORMAT(created_at,'%Y-%m-%d') AS day,COUNT(*) AS handoff FROM auc_support_message
+    WHERE source='system' AND created_at &gt;= DATE_SUB(CURDATE(),INTERVAL #{days}-1 DAY)
+    GROUP BY DATE_FORMAT(created_at,'%Y-%m-%d')
+  </select>
+  <insert id="ensureConfig">INSERT IGNORE INTO auc_support_ai_config(id) VALUES(1)</insert>
+  <select id="config" resultType="map">
+    SELECT id,enabled,welcome,service_hours AS serviceHours,daily_token_limit AS dailyTokenLimit,handoff_keywords AS handoffKeywords,updated_at AS updatedAt
+    FROM auc_support_ai_config WHERE id=1
+  </select>
+  <update id="updateConfig">
+    UPDATE auc_support_ai_config
+    <set>
+      <if test="enabled != null">enabled=#{enabled},</if>
+      <if test="welcome != null">welcome=#{welcome},</if>
+      <if test="serviceHours != null">service_hours=#{serviceHours},</if>
+      <if test="dailyTokenLimit != null">daily_token_limit=#{dailyTokenLimit},</if>
+      <if test="handoffKeywords != null">handoff_keywords=#{handoffKeywords},</if>
+      updated_at=NOW()
+    </set>
+    WHERE id=1
+  </update>
+  <!-- Two indexes, two weights: a hit on the question or one of its other phrasings counts double, a hit inside the answer body is supporting evidence.
+       NATURAL LANGUAGE MODE on purpose: a user question that happens to contain + - * ~ would be read as operators in boolean mode.
+       role_scope IN ('all',#{roleScope}) is null safe: a null scope matches the 'all' entries only. -->
+  <select id="search" resultType="map">
+    SELECT knowledge_id AS knowledgeId,question,answer,category,
+      MATCH(question,aliases) AGAINST(#{question} IN NATURAL LANGUAGE MODE)*2+MATCH(answer) AGAINST(#{question} IN NATURAL LANGUAGE MODE) AS score
+    FROM auc_support_knowledge
+    WHERE status='published' AND role_scope IN ('all',#{roleScope})
+      AND (MATCH(question,aliases) AGAINST(#{question} IN NATURAL LANGUAGE MODE) OR MATCH(answer) AGAINST(#{question} IN NATURAL LANGUAGE MODE))
+    ORDER BY score DESC,knowledge_id LIMIT #{limit}
+  </select>
+  <!-- Substring recall for what ngram misses: single characters, product codes, an order number pasted mid sentence.
+       The score is deliberately flat and low, so the caller's "answer this directly" threshold can never be reached by a substring alone. -->
+  <select id="searchLike" resultType="map">
+    SELECT knowledge_id AS knowledgeId,question,answer,category,
+      CASE WHEN question LIKE CONCAT('%',#{keyword},'%') OR aliases LIKE CONCAT('%',#{keyword},'%') THEN 1.0 ELSE 0.5 END AS score
+    FROM auc_support_knowledge
+    WHERE status='published' AND role_scope IN ('all',#{roleScope})
+      AND (question LIKE CONCAT('%',#{keyword},'%') OR aliases LIKE CONCAT('%',#{keyword},'%') OR answer LIKE CONCAT('%',#{keyword},'%'))
+    ORDER BY score DESC,knowledge_id LIMIT #{limit}
+  </select>
+  <sql id="knowledgeColumns">knowledge_id AS knowledgeId,category,question,aliases,answer,role_scope AS roleScope,status,version,created_by AS createdBy,updated_by AS updatedBy,created_at AS createdAt,updated_at AS updatedAt</sql>
+  <select id="knowledge" resultType="map">SELECT <include refid="knowledgeColumns"/> FROM auc_support_knowledge WHERE knowledge_id=#{knowledgeId}</select>
+  <select id="knowledgeList" resultType="map">
+    SELECT <include refid="knowledgeColumns"/> FROM auc_support_knowledge
+    <where>
+      <if test="keyword != null and keyword != ''">(question LIKE CONCAT('%',#{keyword},'%') OR aliases LIKE CONCAT('%',#{keyword},'%') OR answer LIKE CONCAT('%',#{keyword},'%'))</if>
+      <if test="category != null and category != ''">AND category=#{category}</if>
+      <if test="status != null and status != ''">AND status=#{status}</if>
+    </where>
+    ORDER BY knowledge_id DESC
+  </select>
+  <insert id="insertKnowledge" useGeneratedKeys="true" keyProperty="knowledgeId">
+    INSERT INTO auc_support_knowledge(category,question,aliases,answer,role_scope,status,created_by,updated_by)
+    VALUES(#{category},#{question},#{aliases},#{answer},IFNULL(#{roleScope},'all'),IFNULL(#{status},'draft'),#{operator},#{operator})
+  </insert>
+  <!-- version is a history counter for the review trail, not a lock: edits go through the admin console one at a time. -->
+  <update id="updateKnowledge">
+    UPDATE auc_support_knowledge
+    <set>
+      <if test="category != null">category=#{category},</if>
+      <if test="question != null">question=#{question},</if>
+      <if test="aliases != null">aliases=#{aliases},</if>
+      <if test="answer != null">answer=#{answer},</if>
+      <if test="roleScope != null">role_scope=#{roleScope},</if>
+      <if test="status != null">status=#{status},</if>
+      <if test="operator != null">updated_by=#{operator},</if>
+      version=version+1
+    </set>
+    WHERE knowledge_id=#{knowledgeId}
+  </update>
+  <update id="updateKnowledgeStatus">UPDATE auc_support_knowledge SET status=#{status},updated_by=#{operator},version=version+1 WHERE knowledge_id=#{knowledgeId}</update>
+  <delete id="deleteKnowledge">DELETE FROM auc_support_knowledge WHERE knowledge_id=#{knowledgeId}</delete>
+</mapper>

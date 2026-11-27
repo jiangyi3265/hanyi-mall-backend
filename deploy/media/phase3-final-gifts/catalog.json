@@ -1,0 +1,84 @@
+[
+  {
+    "key": "firecrackers",
+    "name": "喜庆炮竹",
+    "name_en": "Festive Firecrackers",
+    "image": {
+      "file": "firecrackers-498f4f355fed78.png",
+      "bytes": 16388,
+      "sha256": "498f4f355fed78c93f1640ef16e46e2ac2ae4ea90fb4731c8be72b975546677c"
+    },
+    "animation": {
+      "file": "firecrackers-b36184f4473c2c.webp",
+      "bytes": 1666128,
+      "sha256": "b36184f4473c2c2e09e46641bfc19e7b77a0e9bb49983c4e3f01fe1dea70dc0a"
+    }
+  },
+  {
+    "key": "party-popper",
+    "name": "生日礼花",
+    "name_en": "Birthday Confetti",
+    "image": {
+      "file": "party-popper-6a34beddd85941.png",
+      "bytes": 17120,
+      "sha256": "6a34beddd859415d3df7f292aa19c14c6c0e8bda482bca8f63e8bbf3405f1023"
+    },
+    "animation": {
+      "file": "party-popper-2438a404e45225.webp",
+      "bytes": 1977998,
+      "sha256": "2438a404e452250b79ba8368cd27248d4e8ae3bb70c4db349616fcd13b8662fa"
+    }
+  },
+  {
+    "key": "golden-peony",
+    "name": "金色牡丹",
+    "name_en": "Golden Peony",
+    "image": {
+      "file": "golden-peony-88e9f674682dc5.png",
+      "bytes": 14229,
+      "sha256": "88e9f674682dc54e2bc643ca2484122cb7947ebf0498314a1a43a11b6b0a68e1"
+    },
+    "animation": {
+      "file": "golden-peony-62490eef093f4c.webp",
+      "bytes": 1455850,
+      "sha256": "62490eef093f4c25662f148c83e6fd7807c41f9c1f602d2141523e83becca5b5"
+    }
+  },
+  {
+    "key": "birthday-cake",
+    "name": "生日蛋糕",
+    "name_en": "Birthday Cake",
+    "image": {
+      "file": "birthday-cake-2ecabae39e7b66.png",
+      "bytes": 16436,
+      "sha256": "2ecabae39e7b66a4d4420214cbdb981343a0870a4917d8ba67681755462428d0"
+    },
+    "animation": {
+      "file": "birthday-cake-9ad37457c3b637.webp",
+      "bytes": 1883080,
+      "sha256": "9ad37457c3b6371f06b7488e09374f199f0e775996d99299db95044b7b5a0c39"
+    }
+  },
+  {
+    "key": "tiny-heart",
+    "name": "小心心",
+    "name_en": "Little Heart",
+    "image": {
+      "file": "tiny-heart-d51119f1b8639d.png",
+      "bytes": 1336,
+      "sha256": "d51119f1b8639d1fac368c70a14821808a08efba28d637ad7729819324e5af5a"
+    },
+    "animation": null
+  },
+  {
+    "key": "lollipop",
+    "name": "棒棒糖",
+    "name_en": "Lollipop",
+    "image": {
+      "file": "lollipop-ec8f7a24ba8f50.png",
+      "bytes": 1893,
+      "sha256": "ec8f7a24ba8f50254df7eac0981c87ff4ceabae50788c39bc2d7309b6458f363"
+    },
+    "animation": null
+  }
+]

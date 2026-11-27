@@ -1,0 +1,20 @@
+[Unit]
+Description=Prepare display images and H.264 fast-start video for the public catalogue
+After=network.target
+
+[Service]
+Type=oneshot
+User=www
+Group=www
+CacheDirectory=hanyi-public-media
+CacheDirectoryMode=0755
+ExecStart=/usr/bin/python3 /opt/hanyi-public-media/prepare_public_media.py
+Nice=12
+CPUQuota=70%
+MemoryMax=650M
+# Each encode has its own deadline. Large catalogues run one file at a time.
+TimeoutStartSec=infinity
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true

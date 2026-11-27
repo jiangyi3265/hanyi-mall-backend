@@ -1,0 +1,15 @@
+# 服务号通知。合并到服务器的外部 Spring 配置，仅在服务器私有环境中提供密钥。
+# 微信网页授权域名：www.hanyipaimai.com
+# 网页授权回调：https://www.hanyipaimai.com/app/wechat/notices/callback
+# 先按顺序应用 20261120-wechat-notice.sql 与 20261123-operations-wechat-notice.sql，再为已核对的账号开启绑定。
+wechat:
+  notice:
+    app-id: ${WECHAT_NOTICE_APP_ID:}
+    app-secret: ${WECHAT_NOTICE_APP_SECRET:}
+    binding-enabled: ${WECHAT_NOTICE_BINDING_ENABLED:false}
+    delivery-enabled: ${WECHAT_NOTICE_DELIVERY_ENABLED:false}
+
+# 运营后台「服务号通知」填写同一个 AppID 和私有模板 ID，留空的场景跳过。
+# 须选择与业务场景匹配的模板。后台模板编号（如 52122）不能用作模板 ID。
+# 服务端按该账号的真实模板字段构造消息。无法匹配的字段转为 review，
+# 不会给用户发送空字段。accepted 表示微信接口已受理，收件仍需在测试微信上核实。

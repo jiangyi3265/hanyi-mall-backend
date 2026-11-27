@@ -1,0 +1,24 @@
+# Merge under the existing auction section of the server's external Spring config.
+# Do not place credentials or private keys in the repository or H5 bundle.
+# Apply deploy/database/migrations/20261114-wechat-pay.sql before enabling.
+# H5 payment domain: www.hanyipaimai.com
+# JSAPI payment directory: https://www.hanyipaimai.com/
+# Official-account OAuth domain: www.hanyipaimai.com
+# OAuth callback: https://www.hanyipaimai.com/app/wechat/oauth/callback
+# Payment notification: https://www.hanyipaimai.com/app/wechat/notify
+# JSAPI requires the official-account AppID to be bound to this merchant.
+# No payment keys are required by the client. Existing recharge payment methods remain available.
+auction:
+  wechat:
+    enabled: ${WECHAT_PAY_ENABLED:false}
+    h5-enabled: ${WECHAT_H5_ENABLED:false}
+    jsapi-enabled: ${WECHAT_JSAPI_ENABLED:false}
+    site-origin: https://www.hanyipaimai.com
+    mchid: ${WECHAT_MCHID:}
+    appid: ${WECHAT_APPID:}
+    app-secret: ${WECHAT_APP_SECRET:}
+    private-key-path: ${WECHAT_PRIVATE_KEY_PATH:}
+    merchant-serial: ${WECHAT_MERCHANT_SERIAL:}
+    public-key-path: ${WECHAT_PUBLIC_KEY_PATH:}
+    public-key-id: ${WECHAT_PUBLIC_KEY_ID:}
+    api-v3-key: ${WECHAT_API_V3_KEY:}

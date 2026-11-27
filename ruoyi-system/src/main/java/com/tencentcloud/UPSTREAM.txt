@@ -1,0 +1,3 @@
+Source: https://github.com/Tencent-RTC/tls-sig-api-v2-java
+Revision: 47dcd8b550d97ccfde28f1f522df5277cc216032
+Change: JSONObject import uses the application's existing Fastjson2 library.

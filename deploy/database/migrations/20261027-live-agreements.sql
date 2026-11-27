@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS live_agreement (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(16) NOT NULL,
+ title VARCHAR(120) NOT NULL, title_en VARCHAR(160) NOT NULL,
+ content TEXT NOT NULL, content_en TEXT NOT NULL, state VARCHAR(16) NOT NULL DEFAULT 'draft',
+ operator VARCHAR(64) NOT NULL, created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ published_at DATETIME(3) NULL, KEY live_agreement_kind(kind,state,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS live_agreement_acceptance (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL,
+ agreement_id BIGINT NOT NULL, context VARCHAR(24) NOT NULL,
+ accepted_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ UNIQUE KEY live_agreed(user_id,agreement_id,context)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

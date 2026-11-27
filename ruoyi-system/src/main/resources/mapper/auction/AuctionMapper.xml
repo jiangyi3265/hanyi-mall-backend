@@ -1,0 +1,1532 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.AuctionMapper">
+
+    <sql id="userColumns">
+        user_id AS userId, phone, password_hash AS passwordHash, nickname, avatar, real_name AS realName,
+        gender, profile_intro AS profileIntro, inviter_id AS inviterId, balance, frozen_balance AS frozenBalance, status,
+        failed_login_count AS failedLoginCount, locked_until AS lockedUntil, version,
+        password_change_required AS passwordChangeRequired, temporary_password_expires_at AS temporaryPasswordExpiresAt,
+        last_login_at AS lastLoginAt, created_at AS createdAt, updated_at AS updatedAt
+    </sql>
+
+    <select id="selectUserByPhone" resultType="map">
+        SELECT <include refid="userColumns"/> FROM auc_user WHERE phone = #{phone} LIMIT 1
+    </select>
+
+    <select id="selectUserById" resultType="map">
+        SELECT <include refid="userColumns"/> FROM auc_user WHERE user_id = #{userId} LIMIT 1
+    </select>
+
+    <select id="lockUserByPhone" resultType="map">
+        SELECT <include refid="userColumns"/> FROM auc_user WHERE phone = #{phone} LIMIT 1 FOR UPDATE
+    </select>
+    <select id="lockUserCredentials" resultType="map">
+        SELECT <include refid="userColumns"/> FROM auc_user WHERE user_id = #{userId} LIMIT 1 FOR UPDATE
+    </select>
+    <select id="lockPasswordRequest" resultType="map">
+        SELECT feedback_id AS requestId,user_id AS userId,status FROM auc_feedback
+        WHERE feedback_id=#{requestId} AND feedback_type='password_reset' FOR UPDATE
+    </select>
+    <select id="lockUserToken" resultType="map">
+        SELECT user_id AS userId FROM auc_user_token
+        WHERE user_id=#{userId} AND token_hash=#{tokenHash} AND expires_at &gt; NOW() LIMIT 1 FOR UPDATE
+    </select>
+    <update id="completePasswordRequests">
+        UPDATE auc_feedback SET status='resolved',reply='身份核验已通过，客服已重置临时密码。请通过已核验的联系方式领取，24小时内登录并设置自己的新密码。',replied_at=NOW(),updated_at=NOW()
+        WHERE user_id=#{userId} AND feedback_type='password_reset' AND status='pending'
+    </update>
+    <insert id="insertPasswordResetAudit" parameterType="map">
+        INSERT INTO auc_password_reset_audit (user_id,request_id,operator,reason)
+        VALUES (#{userId},#{requestId},#{operator},#{reason})
+    </insert>
+    <select id="selectPasswordResetAudits" resultType="map">
+        SELECT audit_id AS auditId,request_id AS requestId,operator,reason,created_at AS createdAt
+        FROM auc_password_reset_audit WHERE user_id=#{userId} ORDER BY audit_id DESC LIMIT 20
+    </select>
+
+    <select id="lockUserBalanceById" resultType="map">
+        SELECT user_id AS userId, balance, frozen_balance AS frozenBalance, version, status
+        FROM auc_user WHERE user_id = #{userId} LIMIT 1 FOR UPDATE
+    </select>
+
+    <update id="adjustUserBalance">
+        UPDATE auc_user
+        SET balance = #{balanceAfter}, version = version + 1, updated_at = NOW()
+        WHERE user_id = #{userId} AND balance = #{balanceBefore} AND version = #{version}
+    </update>
+
+    <insert id="insertBalanceAdjustment" parameterType="map" useGeneratedKeys="true" keyProperty="adjustmentId">
+        INSERT INTO auc_balance_adjustment
+          (adjustment_no, user_id, direction, amount, balance_before, balance_after, reason, operator)
+        VALUES
+          (#{adjustmentNo}, #{userId}, #{direction}, #{amount}, #{balanceBefore}, #{balanceAfter}, #{reason}, #{operator})
+    </insert>
+
+    <select id="selectBalanceAdjustments" resultType="map">
+        SELECT adjustment_id AS adjustmentId, adjustment_no AS adjustmentNo, direction, amount,
+               balance_before AS balanceBefore, balance_after AS balanceAfter, reason, operator,
+               created_at AS createdAt
+        FROM auc_balance_adjustment
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC, adjustment_id DESC
+        LIMIT 20
+    </select>
+
+    <update id="updateUserProfile" parameterType="map">
+        UPDATE auc_user SET nickname=#{nickname},real_name=#{realName},gender=#{gender},profile_intro=#{profileIntro},
+          avatar=COALESCE(NULLIF(#{avatar},''),avatar),updated_at=NOW()
+        WHERE user_id=#{userId}
+    </update>
+
+    <insert id="insertUser" parameterType="map" useGeneratedKeys="true" keyProperty="userId">
+        INSERT INTO auc_user (phone, password_hash, nickname, avatar, inviter_id, balance, status)
+        VALUES (#{phone}, #{passwordHash}, #{nickname}, #{avatar}, #{inviterId}, 0, 1)
+    </insert>
+
+    <update id="recordLoginSuccess">
+        UPDATE auc_user SET failed_login_count = 0, locked_until = NULL, last_login_at = NOW()
+        WHERE user_id = #{userId}
+    </update>
+
+    <update id="recordLoginFailure">
+        UPDATE auc_user SET failed_login_count = failed_login_count + 1,
+        locked_until = CASE WHEN #{lock} THEN DATE_ADD(NOW(), INTERVAL 15 MINUTE) ELSE locked_until END
+        WHERE user_id = #{userId}
+    </update>
+
+    <insert id="insertToken" parameterType="map">
+        INSERT INTO auc_user_token (user_id, token_hash, device, expires_at)
+        VALUES (#{userId}, #{tokenHash}, #{device}, #{expiresAt})
+    </insert>
+
+    <select id="selectUserByToken" resultType="map">
+        SELECT u.user_id AS userId, u.phone, u.nickname, u.avatar, u.real_name AS realName, u.profile_intro AS profileIntro, u.gender,
+               u.balance, u.frozen_balance AS frozenBalance, u.status, u.version, t.expires_at AS expiresAt,
+               u.password_change_required AS passwordChangeRequired, u.temporary_password_expires_at AS temporaryPasswordExpiresAt
+        FROM auc_user_token t JOIN auc_user u ON u.user_id = t.user_id
+        WHERE t.token_hash = #{tokenHash} AND t.expires_at &gt; NOW() AND u.status = 1 LIMIT 1
+    </select>
+
+    <delete id="deleteToken">DELETE FROM auc_user_token WHERE token_hash = #{tokenHash}</delete>
+    <delete id="deleteExpiredTokens">DELETE FROM auc_user_token WHERE expires_at &lt;= NOW()</delete>
+    <delete id="deleteUserTokens">DELETE FROM auc_user_token WHERE user_id = #{userId}</delete>
+
+    <update id="resetUserPassword">
+        UPDATE auc_user
+        SET password_hash = #{passwordHash}, failed_login_count = 0, locked_until = NULL,
+            password_change_required = 1, temporary_password_expires_at = DATE_ADD(NOW(), INTERVAL 24 HOUR),
+            version = version + 1, updated_at = NOW()
+        WHERE user_id = #{userId} AND version = #{version}
+    </update>
+
+    <update id="changeUserPassword">
+        UPDATE auc_user SET password_hash=#{passwordHash}, password_change_required=0,
+          temporary_password_expires_at=NULL, failed_login_count=0, locked_until=NULL,
+          version=version+1,updated_at=NOW()
+        WHERE user_id=#{userId} AND version=#{version}
+    </update>
+
+    <select id="countRecentPasswordResetRequests" resultType="int">
+        SELECT COUNT(*) FROM auc_feedback
+        WHERE user_id = #{userId} AND feedback_type = 'password_reset'
+          AND status = 'pending' AND created_at &gt;= DATE_SUB(NOW(), INTERVAL 1 DAY)
+    </select>
+
+    <select id="selectGoods" parameterType="map" resultType="map">
+        SELECT g.goods_id AS id, g.goods_id AS goodsId, g.category_id AS categoryId, g.title, g.subtitle,
+               CONCAT_WS(' | ', NULLIF(g.material, ''), NULLIF(g.size_text, '')) AS meta,
+               CAST(CASE WHEN au.auction_id IS NOT NULL THEN au.current_price ELSE g.price END AS CHAR) AS price, CAST(g.market_price AS CHAR) AS marketPrice,
+               g.cover_image AS image, g.has_skus AS hasSkus, g.stock, g.sales, g.goods_type AS goodsType,
+               g.storefront_hidden AS storefrontHidden, au.auction_id AS auctionId, au.status AS auctionStatus,
+               CASE WHEN g.storefront_hidden=1 THEN '已删除展示' WHEN au.status='success' THEN '已落槌' WHEN au.status='failed' THEN '流拍' WHEN au.status='running' THEN '竞拍中' WHEN g.status='sold_out' OR g.stock=0 THEN '已售罄' WHEN g.status='off_sale' THEN '已下架' ELSE '' END AS displayStatus,
+               CASE WHEN au.auction_id IS NOT NULL THEN 'pages/artinst/bid_detail' ELSE 'pages/product/goods_detail' END AS itemRoute,
+               g.status, g.audit_status AS auditStatus, g.merchant_id AS merchantId,
+               g.artist_id AS artistId, a.name AS artistName, m.name AS merchantName,
+               g.created_at AS createdAt, g.updated_at AS updatedAt
+        FROM auc_goods g
+        LEFT JOIN auc_auction au ON au.goods_id = g.goods_id
+        LEFT JOIN auc_artist a ON a.artist_id = g.artist_id
+        LEFT JOIN auc_merchant m ON m.merchant_id = g.merchant_id
+        <where>
+            <if test="publicOnly == true">g.status IN ('on_sale','sold_out','off_sale') AND g.audit_status = 'approved' AND g.storefront_hidden=0</if>
+            <if test="goodsId != null">AND g.goods_id = #{goodsId}</if>
+            <if test="merchantId != null">AND g.merchant_id = #{merchantId}</if>
+            <if test="artistId != null">AND g.artist_id = #{artistId}</if>
+            <if test="goodsType != null and goodsType != ''">AND g.goods_type = #{goodsType}</if>
+            <if test="status != null and status != ''">AND <choose><when test="status == 'hidden'">g.storefront_hidden=1</when><otherwise>g.status = #{status} AND g.storefront_hidden=0</otherwise></choose></if>
+            <if test="keyword != null and keyword != ''">
+                AND (g.title LIKE CONCAT('%', #{keyword}, '%') OR g.subtitle LIKE CONCAT('%', #{keyword}, '%')
+                     OR g.scene_text LIKE CONCAT('%', #{keyword}, '%') OR g.subject_text LIKE CONCAT('%', #{keyword}, '%')
+                     OR g.size_text LIKE CONCAT('%', #{keyword}, '%') OR g.material LIKE CONCAT('%', #{keyword}, '%')
+                     OR a.name LIKE CONCAT('%', #{keyword}, '%')
+                     OR EXISTS (SELECT 1 FROM auc_category selected_category WHERE selected_category.category_id=g.category_id AND selected_category.name LIKE CONCAT('%', #{keyword}, '%')))
+            </if>
+        </where>
+        ORDER BY
+        <choose>
+            <when test="sort == 'sales'">g.sales DESC,</when>
+            <when test="sort == 'priceAsc'">g.price ASC,</when>
+            <when test="sort == 'priceDesc'">g.price DESC,</when>
+            <otherwise>g.created_at DESC,</otherwise>
+        </choose>
+        g.goods_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <sql id="relatedGoodsFrom">
+        FROM auc_goods g
+        JOIN auc_merchant m ON m.merchant_id=g.merchant_id AND m.status='approved'
+        LEFT JOIN auc_auction au ON au.goods_id=g.goods_id
+          AND (au.status='preview' OR (au.status='running' AND au.end_time &gt; NOW()))
+        WHERE g.goods_id != #{goodsId} AND g.audit_status='approved'
+          AND g.status='on_sale' AND g.storefront_hidden=0 AND g.stock &gt; 0
+          AND (g.goods_type='normal' OR (g.goods_type='auction' AND au.auction_id IS NOT NULL))
+        <choose>
+            <when test="categoryId != null and categoryId != 0">AND g.category_id=#{categoryId}</when>
+            <when test="artCategory != null and artCategory != ''">AND g.art_category=#{artCategory}</when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="selectRelatedGoods" parameterType="map" resultType="map">
+        SELECT g.goods_id AS id, g.goods_id AS goodsId, g.title, g.cover_image AS image,
+               g.merchant_id AS merchantId, m.name AS merchantName, g.goods_type AS goodsType,
+               g.has_skus AS hasSkus, g.category_id AS categoryId, g.art_category AS artCategory,
+               CAST(CASE WHEN g.goods_type='auction' THEN au.current_price ELSE g.price END AS CHAR) AS price,
+               CASE WHEN g.goods_type='auction' THEN au.auction_id ELSE NULL END AS auctionId,
+               CASE WHEN g.goods_type='auction' THEN au.status ELSE NULL END AS auctionStatus,
+               CASE WHEN g.goods_type='auction' AND au.status='running' THEN '竞拍中'
+                    WHEN g.goods_type='auction' THEN '待开拍' ELSE '' END AS displayStatus,
+               CASE WHEN g.goods_type='auction' THEN 'pages/artinst/bid_detail' ELSE 'pages/product/goods_detail' END AS itemRoute
+        <include refid="relatedGoodsFrom"/>
+        ORDER BY g.created_at DESC, g.goods_id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countRelatedGoods" parameterType="map" resultType="long">
+        SELECT COUNT(*) <include refid="relatedGoodsFrom"/>
+    </select>
+
+    <select id="selectDistributionQuoteRate" resultType="java.math.BigDecimal">
+        SELECT IF(m.user_id=#{viewerId},0,COALESCE(g.distribution_rate,f.host_rate,0))
+        FROM auc_goods g JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+        LEFT JOIN auc_shop_funds f ON f.merchant_id=m.merchant_id
+        WHERE g.goods_id=#{goodsId} AND m.status='approved'
+          AND EXISTS (SELECT 1 FROM auc_merchant seller WHERE seller.user_id=#{viewerId} AND seller.status='approved')
+    </select>
+    <select id="selectGoodsById" resultType="map">
+        SELECT g.goods_id AS id, g.goods_id AS goodsId, g.category_id AS categoryId, g.title, g.subtitle,
+               CONCAT_WS(' | ', NULLIF(g.material, ''), NULLIF(g.size_text, '')) AS meta,
+               CAST(g.price AS CHAR) AS price, CAST(g.market_price AS CHAR) AS marketPrice,
+               g.cover_image AS image, g.images, g.detail_images AS detailImages, g.video_url AS videoUrl, g.description, g.material, g.size_text AS sizeText, g.distribution_rate AS distributionRate,
+               CAST(g.weight_grams AS CHAR) AS weightGrams, g.art_category AS artCategory, g.trade_terms AS tradeTerms,
+               g.has_skus AS hasSkus, g.scene_text AS sceneText, g.subject_text AS subjectText, g.stock, g.sales,
+               g.storefront_hidden AS storefrontHidden, au.auction_id AS auctionId, au.status AS auctionStatus,
+               CASE WHEN g.storefront_hidden=1 THEN '已删除展示' WHEN au.status='success' THEN '已落槌' WHEN au.status='failed' THEN '流拍' WHEN au.status='running' THEN '竞拍中' WHEN g.status='sold_out' OR g.stock=0 THEN '已售罄' WHEN g.status='off_sale' THEN '已下架' ELSE '' END AS displayStatus,
+               g.goods_type AS goodsType, g.status, g.audit_status AS auditStatus,
+               g.merchant_id AS merchantId, g.artist_id AS artistId, a.name AS artistName,
+               a.avatar AS artistAvatar, m.name AS merchantName, m.logo AS merchantLogo,
+               g.version, g.created_at AS createdAt, g.updated_at AS updatedAt
+        FROM auc_goods g
+        LEFT JOIN auc_auction au ON au.goods_id=g.goods_id
+        LEFT JOIN auc_artist a ON a.artist_id = g.artist_id
+        LEFT JOIN auc_merchant m ON m.merchant_id = g.merchant_id
+        WHERE g.goods_id = #{goodsId} LIMIT 1
+    </select>
+
+    <select id="lockGoodsById" resultType="map">
+        SELECT goods_id AS goodsId, merchant_id AS merchantId, (SELECT name FROM auc_merchant m WHERE m.merchant_id=auc_goods.merchant_id) AS merchantName, title, cover_image AS image,
+               has_skus AS hasSkus, storefront_hidden AS storefrontHidden, price, stock, status, audit_status AS auditStatus, version,
+               size_text AS sizeText, CAST(weight_grams AS CHAR) AS weightGrams, art_category AS artCategory, trade_terms AS tradeTerms, goods_type AS goodsType
+        FROM auc_goods WHERE goods_id = #{goodsId} FOR UPDATE
+    </select>
+
+    <update id="decreaseGoodsStock">
+        UPDATE auc_goods SET status = CASE WHEN stock = #{quantity} THEN 'sold_out' ELSE status END,
+               stock = stock - #{quantity}, sales = sales + #{quantity}, version = version + 1
+        WHERE goods_id = #{goodsId} AND stock &gt;= #{quantity} AND version = #{version}
+          AND status = 'on_sale' AND audit_status = 'approved' AND storefront_hidden=0
+    </update>
+
+    <update id="decreasePairStock">
+        UPDATE auc_goods SET status=CASE WHEN stock=#{quantity}*2 THEN 'sold_out' ELSE status END,
+               stock=stock-#{quantity}*2, sales=sales+#{quantity}, version=version+1
+        WHERE goods_id=#{goodsId} AND stock&gt;=#{quantity}*2 AND version=#{version}
+          AND status='on_sale' AND audit_status='approved' AND storefront_hidden=0
+    </update>
+
+    <update id="increaseGoodsStock">
+        UPDATE auc_goods SET stock = stock + #{quantity}, sales = GREATEST(sales - #{quantity}, 0),
+               version = version + 1, status = CASE WHEN status = 'sold_out' THEN 'on_sale' ELSE status END
+        WHERE goods_id = #{goodsId}
+    </update>
+
+    <select id="selectGoodsCategoryOptions" resultType="map">
+        SELECT category_id AS id, category_id AS categoryId, parent_id AS parentId,
+               category_type AS categoryType, name, image, sort_no AS sortNo
+        FROM auc_category WHERE status=1 ORDER BY category_type,sort_no,category_id
+    </select>
+
+    <select id="selectCategories" resultType="map">
+        SELECT c.category_id AS id, c.category_id AS categoryId, c.parent_id AS parentId,
+               c.category_type AS categoryType, c.name, c.image, c.sort_no AS sortNo
+        FROM auc_category c
+        WHERE c.status = 1
+          AND EXISTS (
+              SELECT 1
+              FROM auc_goods g
+              WHERE g.status = 'on_sale'
+                AND g.audit_status = 'approved'
+                AND (
+                    g.category_id = c.category_id
+                    OR (c.category_type = 'scene' AND g.scene_text LIKE CONCAT('%', c.name, '%'))
+                    OR (c.category_type = 'subject' AND g.subject_text LIKE CONCAT('%', c.name, '%'))
+                    OR (c.category_type = 'size' AND g.size_text LIKE CONCAT('%', c.name, '%'))
+                )
+          )
+        ORDER BY c.category_type, c.sort_no, c.category_id
+    </select>
+
+    <select id="selectArtists" parameterType="map" resultType="map">
+        SELECT a.artist_id AS id, a.artist_id AS artistId, a.name AS title,
+               CONCAT_WS(' · ', NULLIF(a.title, ''), CONCAT('在售 ', COUNT(DISTINCT CASE WHEN g.status='on_sale' THEN g.goods_id END)), CONCAT('已成交 ', a.sold_count)) AS meta,
+               a.avatar AS image, a.artist_type AS artistType, a.title AS artistTitle,
+               a.introduction,
+               (SELECT COUNT(*) FROM auc_follow af WHERE af.target_type='artist' AND af.target_id=a.artist_id) AS followerCount,
+               a.sold_count AS soldCount,
+               a.status, a.created_at AS createdAt
+        FROM auc_artist a LEFT JOIN auc_goods g ON g.artist_id = a.artist_id
+        <where>
+            <if test="publicOnly == true">a.status = 1</if>
+            <if test="merchantId != null">AND a.merchant_id = #{merchantId}</if>
+            <if test="status != null">AND a.status = #{status}</if>
+            <if test="artistType != null and artistType != ''">AND a.artist_type = #{artistType}</if>
+            <if test="keyword != null and keyword != ''">AND (a.name LIKE CONCAT('%', #{keyword}, '%') OR a.title LIKE CONCAT('%', #{keyword}, '%'))</if>
+        </where>
+        GROUP BY a.artist_id ORDER BY followerCount DESC, a.artist_id DESC LIMIT #{limit}
+    </select>
+
+    <select id="selectArtistById" resultType="map">
+        SELECT artist_id AS id, artist_id AS artistId, name AS title, title AS meta, avatar AS image,
+               cover_image AS coverImage, artist_type AS artistType, introduction, video_url AS videoUrl,
+               (SELECT COUNT(*) FROM auc_follow af WHERE af.target_type='artist' AND af.target_id=a.artist_id) AS followerCount,
+               sold_count AS soldCount, status
+        FROM auc_artist a WHERE artist_id = #{artistId} LIMIT 1
+    </select>
+
+    <select id="selectMerchants" parameterType="map" resultType="map">
+        SELECT m.merchant_id AS id, m.merchant_id AS merchantId, m.name AS title,
+               CONCAT_WS(' · ', m.region, CONCAT('商品 ', COUNT(DISTINCT g.goods_id)), CONCAT('艺术家 ', COUNT(DISTINCT a.artist_id))) AS meta,
+               COALESCE(m.logo, m.cover_image) AS image, m.merchant_type AS merchantType, m.contact_name AS contactName,
+               m.contact_phone AS contactPhone, m.region, m.introduction, m.commission_rate AS commissionRate,
+               m.status, m.reject_reason AS rejectReason, m.created_at AS createdAt
+        FROM auc_merchant m
+        LEFT JOIN auc_goods g ON g.merchant_id = m.merchant_id AND g.status = 'on_sale'
+        LEFT JOIN auc_artist a ON a.merchant_id = m.merchant_id AND a.status = 1
+        <where>
+            <if test="publicOnly == true">m.status = 'approved'</if>
+            <if test="status != null and status != ''">AND m.status = #{status}</if>
+            <if test="keyword != null and keyword != ''">AND (m.name LIKE CONCAT('%', #{keyword}, '%') OR m.region LIKE CONCAT('%', #{keyword}, '%'))</if>
+        </where>
+        GROUP BY m.merchant_id ORDER BY m.merchant_id DESC LIMIT #{limit}
+    </select>
+
+    <select id="selectShopPosterConfig" resultType="string">
+        SELECT poster_config FROM auc_merchant WHERE merchant_id=#{merchantId} AND status='approved'
+    </select>
+    <update id="updateShopPosterConfig">
+        UPDATE auc_merchant SET poster_config=#{config},updated_at=NOW()
+        WHERE merchant_id=#{merchantId} AND user_id=#{userId} AND status='approved'
+    </update>
+    <select id="selectMerchantById" resultType="map">
+        SELECT merchant_id AS id, merchant_id AS merchantId, name AS title, introduction AS meta,
+               COALESCE(logo, cover_image) AS image, cover_image AS coverImage, merchant_type AS merchantType,
+               video_url AS videoUrl,
+               contact_name AS contactName, contact_phone AS contactPhone, region, introduction,
+               commission_rate AS commissionRate, status, reject_reason AS rejectReason
+        FROM auc_merchant WHERE merchant_id = #{merchantId} LIMIT 1
+    </select>
+
+    <!-- meta 为中文整串，仅供中文模式沿用；英文模式改用 auctionStatusLabel / auctionPriceText / bidCount 三个结构化字段在前端组装。两者必须保持同源，改动 CASE 分支时请同步。 -->
+    <select id="selectAuctions" parameterType="map" resultType="map">
+        SELECT a.auction_id AS id, a.auction_id AS auctionId, a.goods_id AS goodsId, g.title,
+               CONCAT(CASE a.status WHEN 'preview' THEN '未开拍' WHEN 'running' THEN '当前价' WHEN 'success' THEN '已落槌' WHEN 'failed' THEN '流拍' ELSE '已结束' END,
+                      ' ￥', FORMAT(a.current_price, 2), ' · ', a.bid_count, '次出价') AS meta,
+               CASE a.status WHEN 'preview' THEN '未开拍' WHEN 'running' THEN '当前价' WHEN 'success' THEN '已落槌' WHEN 'failed' THEN '流拍' ELSE '已结束' END AS auctionStatusLabel,
+               FORMAT(a.current_price, 2) AS auctionPriceText,
+               CAST(a.current_price AS CHAR) AS price, CAST(a.start_price AS CHAR) AS startPrice,
+               CAST(a.deposit_amount AS CHAR) AS deposit, CAST(a.bid_increment AS CHAR) AS step,
+               g.cover_image AS image, a.start_time AS startTime, a.end_time AS endTime,
+               g.storefront_hidden AS storefrontHidden, CASE a.status WHEN 'success' THEN '已落槌' WHEN 'failed' THEN '流拍' WHEN 'preview' THEN '待开拍' WHEN 'running' THEN '竞拍中' ELSE '已取消' END AS displayStatus,
+               a.status, a.winner_user_id AS winnerUserId, a.bid_count AS bidCount,
+               a.created_at AS createdAt
+        FROM auc_auction a JOIN auc_goods g ON g.goods_id = a.goods_id
+        <where>
+            <if test="status != null and status != ''"><choose><when test="status == 'ended'">a.status IN ('success','failed','cancelled')</when><otherwise>a.status = #{status}</otherwise></choose></if>
+            <if test="publicOnly == true">AND g.audit_status = 'approved' AND g.storefront_hidden=0</if>
+            <if test="merchantId != null">AND g.merchant_id = #{merchantId}</if>
+            <if test="keyword != null and keyword != ''">AND g.title LIKE CONCAT('%', #{keyword}, '%')</if>
+        </where>
+        ORDER BY FIELD(a.status, 'running','preview','success','failed','cancelled'), a.end_time ASC LIMIT #{limit}
+    </select>
+
+    <select id="selectAuctionById" resultType="map">
+        SELECT a.auction_id AS id, a.auction_id AS auctionId, a.goods_id AS goodsId, g.title, g.images, g.detail_images AS detailImages,
+               CONCAT_WS(' | ', g.material, g.size_text) AS meta, g.cover_image AS image,
+               CAST(a.current_price AS CHAR) AS price, CAST(a.start_price AS CHAR) AS startPrice,
+               CAST(a.deposit_amount AS CHAR) AS deposit, CAST(a.bid_increment AS CHAR) AS step,
+               a.start_time AS startTime, a.end_time AS endTime, a.original_end_time AS originalEndTime, a.extension_count AS extensionCount, a.status,
+               a.winner_user_id AS winnerUserId, a.bid_count AS bidCount, a.version,
+               g.storefront_hidden AS storefrontHidden, g.description, g.subtitle, g.video_url AS videoUrl, g.material, g.merchant_id AS merchantId,
+               m.user_id AS sellerUserId, g.artist_id AS artistId, ar.avatar AS artistAvatar,
+               (SELECT COUNT(*) FROM auc_bid rb WHERE rb.auction_id=a.auction_id AND rb.created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)) AS recentBidCount,
+               (SELECT COUNT(DISTINCT rb.user_id) FROM auc_bid rb WHERE rb.auction_id=a.auction_id AND rb.created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)) AS recentBidderCount,
+               g.size_text AS sizeText, CAST(g.weight_grams AS CHAR) AS weightGrams,
+               g.art_category AS artCategory, g.trade_terms AS tradeTerms, a.rule_snapshot AS ruleSnapshot, a.deposit_ratio AS depositRatio, ar.name AS artistName, m.name AS merchantName
+        FROM auc_auction a JOIN auc_goods g ON g.goods_id = a.goods_id
+        LEFT JOIN auc_artist ar ON ar.artist_id = g.artist_id
+        LEFT JOIN auc_merchant m ON m.merchant_id = g.merchant_id
+        WHERE a.auction_id = #{auctionId} LIMIT 1
+    </select>
+
+    <select id="lockAuctionById" resultType="map" useCache="false" flushCache="true">
+        SELECT a.auction_id AS auctionId, a.goods_id AS goodsId, a.current_price AS currentPrice,
+               a.bid_increment AS bidIncrement, a.deposit_amount AS depositAmount,
+               a.start_time AS startTime, a.end_time AS endTime, a.original_end_time AS originalEndTime, a.extension_count AS extensionCount, a.status, a.version, a.rule_snapshot AS ruleSnapshot, a.deposit_ratio AS depositRatio,
+               a.winner_user_id AS winnerUserId, a.bid_count AS bidCount,
+               g.merchant_id AS merchantId, g.title, g.cover_image AS image
+        FROM auc_auction a JOIN auc_goods g ON g.goods_id = a.goods_id
+        WHERE a.auction_id = #{auctionId} FOR UPDATE
+    </select>
+
+    <update id="restartCancelledAuction">
+        UPDATE auc_auction a JOIN auc_goods g ON g.goods_id=a.goods_id
+        JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+        SET a.status='preview', a.start_time=#{startTime}, a.end_time=#{endTime},
+            a.original_end_time=#{endTime}, a.extension_count=0, a.version=a.version+1
+        WHERE a.auction_id=#{auctionId} AND a.status='cancelled'
+          AND a.bid_count=0 AND a.winner_user_id IS NULL AND a.current_price=a.start_price
+          AND g.goods_type='auction' AND g.audit_status='approved' AND g.status='on_sale'
+          AND g.storefront_hidden=0 AND g.stock&gt;0 AND m.status='approved'
+          AND NOT EXISTS (SELECT 1 FROM live_lot WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM auc_bid WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM auc_deposit WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM live_deposit_order WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM live_proxy_bid WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM live_proxy_authorization WHERE auction_id=a.auction_id)
+          AND NOT EXISTS (SELECT 1 FROM auc_order WHERE auction_id=a.auction_id)
+    </update>
+
+    <select id="selectAuctionBids" resultType="map">
+        SELECT b.bid_id AS id, b.bid_id AS bidId, b.auction_id AS auctionId,
+               <!-- Short nicknames show only the first character; first + last would reveal a two-character name whole. -->
+               CASE WHEN CHAR_LENGTH(u.nickname) &lt; 3 THEN CONCAT(LEFT(u.nickname, 1), '**')
+                    ELSE CONCAT(LEFT(u.nickname, 1), '**', RIGHT(u.nickname, 1)) END AS title,
+               CONCAT(CASE b.status WHEN 'leading' THEN '领先' WHEN 'outbid' THEN '出局' WHEN 'won' THEN '成交' ELSE b.status END,
+                      ' · ', DATE_FORMAT(b.created_at, '%Y-%m-%d %H:%i:%s')) AS meta,
+               CAST(b.amount AS CHAR) AS price, u.avatar AS image, b.status, b.created_at AS createdAt
+        FROM auc_bid b JOIN auc_user u ON u.user_id = b.user_id
+        WHERE b.auction_id = #{auctionId} ORDER BY b.amount DESC, b.bid_id DESC LIMIT 100
+    </select>
+
+    <select id="selectUserAuctionBids" resultType="map">
+        SELECT b.bid_id AS id, b.bid_id AS bidId, b.auction_id AS auctionId, g.goods_id AS goodsId,
+               g.title, CONCAT(CASE b.status WHEN 'leading' THEN '领先' WHEN 'outbid' THEN '已出局'
+                      WHEN 'won' THEN '已拍中' ELSE b.status END,
+                      ' · ', DATE_FORMAT(b.created_at, '%Y-%m-%d %H:%i')) AS meta,
+               CAST(b.amount AS CHAR) AS price, g.cover_image AS image, b.status,
+               a.start_time AS startTime, a.end_time AS endTime, a.status AS auctionStatus,
+               'pages/artinst/bid_detail' AS itemRoute, b.created_at AS createdAt
+        FROM auc_bid b
+        JOIN auc_auction a ON a.auction_id = b.auction_id
+        JOIN auc_goods g ON g.goods_id = a.goods_id
+        WHERE b.user_id = #{userId}
+        ORDER BY b.created_at DESC LIMIT 200
+    </select>
+
+    <select id="selectDeposit" resultType="map">
+        SELECT deposit_id AS depositId, auction_id AS auctionId, user_id AS userId, amount, status, accepted_rules AS acceptedRules, forfeited_amount AS forfeitedAmount
+        FROM auc_deposit WHERE auction_id = #{auctionId} AND user_id = #{userId} LIMIT 1
+    </select>
+
+    <select id="selectUserDeposits" resultType="map">
+        SELECT d.deposit_id AS id, d.deposit_id AS depositId, d.auction_id AS auctionId, g.goods_id AS goodsId,
+               g.title, CONCAT(CASE d.status WHEN 'frozen' THEN CASE WHEN JSON_EXTRACT(d.accepted_rules,'$.depositOrderId') IS NULL THEN '冻结中' ELSE '已缴纳' END WHEN 'released' THEN CASE WHEN JSON_EXTRACT(d.accepted_rules,'$.depositOrderId') IS NULL THEN '已退回' ELSE '已发起原路退回，到账时间以支付渠道为准' END
+                      WHEN 'applied' THEN '已抵扣货款（多余部分已退）' WHEN 'deducted' THEN CASE WHEN d.accepted_rules IS NULL THEN '已抵扣' ELSE '已扣罚' END WHEN 'review' THEN '违约待核验，可联系客服申诉' ELSE d.status END,
+                      ' · ', DATE_FORMAT(d.created_at, '%Y-%m-%d %H:%i')) AS meta,
+               CAST(d.amount AS CHAR) AS price, g.cover_image AS image, d.status,
+               a.status AS auctionStatus, 'pages/artinst/bid_detail' AS itemRoute,
+               d.created_at AS createdAt
+        FROM auc_deposit d
+        JOIN auc_auction a ON a.auction_id = d.auction_id
+        JOIN auc_goods g ON g.goods_id = a.goods_id
+        WHERE d.user_id = #{userId}
+        ORDER BY d.created_at DESC LIMIT 200
+    </select>
+
+    <insert id="insertDeposit" parameterType="map" useGeneratedKeys="true" keyProperty="depositId">
+        INSERT INTO auc_deposit (auction_id, user_id, amount, status, accepted_rules)
+        VALUES (#{auctionId}, #{userId}, #{amount}, 'frozen', #{acceptedRules})
+    </insert>
+
+    <update id="freezeUserBalance">
+        UPDATE auc_user SET balance = balance - #{amount}, frozen_balance = frozen_balance + #{amount}, version = version + 1
+        WHERE user_id = #{userId} AND balance &gt;= #{amount} AND version = #{version}
+    </update>
+
+    <update id="debitUserBalance">
+        UPDATE auc_user SET balance = balance - #{amount}, version = version + 1
+        WHERE user_id = #{userId} AND balance &gt;= #{amount} AND version = #{version}
+    </update>
+
+    <update id="releaseFrozenBalance">
+        UPDATE auc_user SET frozen_balance = frozen_balance - #{amount}, balance = balance + #{amount}, version = version + 1
+        WHERE user_id = #{userId} AND frozen_balance &gt;= #{amount}
+    </update>
+
+    <update id="deductFrozenBalance">
+        UPDATE auc_user SET frozen_balance = frozen_balance - #{amount}, version = version + 1
+        WHERE user_id = #{userId} AND frozen_balance &gt;= #{amount}
+    </update>
+
+    <insert id="insertWalletTx" parameterType="map">
+        INSERT INTO auc_wallet_tx (tx_no, user_id, tx_type, direction, amount, balance_after, related_type, related_id, remark)
+        VALUES (#{txNo}, #{userId}, #{txType}, #{direction}, #{amount}, #{balanceAfter}, #{relatedType}, #{relatedId}, #{remark})
+    </insert>
+
+    <update id="markBidsOutbid">UPDATE auc_bid SET status = 'outbid' WHERE auction_id = #{auctionId} AND status = 'leading'</update>
+
+    <insert id="insertBid" parameterType="map" useGeneratedKeys="true" keyProperty="bidId">
+        INSERT INTO auc_bid (auction_id, user_id, amount, bid_no, status)
+        VALUES (#{auctionId}, #{userId}, #{amount}, #{bidNo}, 'leading')
+    </insert>
+
+    <update id="updateAuctionBid">
+        UPDATE auc_auction SET current_price = #{amount}, winner_user_id = #{userId}, bid_count = bid_count + 1,
+          original_end_time = COALESCE(original_end_time, end_time),
+          extension_count = extension_count + CASE WHEN #{endTime} &gt; end_time THEN 1 ELSE 0 END,
+          end_time = #{endTime}, version = version + 1
+        WHERE auction_id = #{auctionId} AND version = #{version} AND status = 'running'
+          AND (winner_user_id IS NULL OR winner_user_id &lt;&gt; #{userId})
+    </update>
+
+    <!-- Server-only proxy response. Manual bids retain the no-self-raise predicate above. -->
+    <update id="updateAuctionProxyBid">
+        UPDATE auc_auction a SET current_price = #{amount}, winner_user_id = #{userId}, bid_count = bid_count + 1,
+          original_end_time = COALESCE(original_end_time, end_time),
+          extension_count = extension_count + CASE WHEN #{endTime} &gt; end_time THEN 1 ELSE 0 END,
+          end_time = #{endTime}, version = version + 1
+        WHERE auction_id = #{auctionId} AND version = #{version} AND status = 'running'
+          AND #{amount} &gt;= current_price + bid_increment
+          AND EXISTS(SELECT 1 FROM live_proxy_bid p WHERE p.auction_id=a.auction_id
+                     AND p.user_id=#{userId} AND p.active=1 AND p.maximum &gt;= #{amount}
+                     AND (p.source_room_id IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(rule_snapshot,'$.channel'))='live'))
+    </update>
+
+    <select id="selectAuctionsToStart" resultType="map">
+        SELECT auction_id AS auctionId FROM auc_auction
+        WHERE status='preview' AND start_time &lt;= NOW()
+          AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(rule_snapshot,'$.channel')),'') &lt;&gt; 'live'
+        ORDER BY start_time LIMIT 100
+    </select>
+
+    <select id="selectAuctionsToFinish" resultType="map">
+        SELECT auction_id AS auctionId FROM auc_auction
+        WHERE status='running' AND end_time &lt;= NOW() ORDER BY end_time LIMIT 100
+    </select>
+
+    <update id="startAuction">UPDATE auc_auction SET status='running',version=version+1,updated_at=NOW() WHERE auction_id=#{auctionId} AND status='preview' AND start_time &lt;= NOW()</update>
+
+    <update id="finishAuction">
+        UPDATE auc_auction SET status=#{status},version=version+1,updated_at=NOW()
+        WHERE auction_id=#{auctionId} AND status='running' AND version=#{version} AND end_time &lt;= NOW()
+    </update>
+
+    <update id="markWinnerBid">
+        UPDATE auc_bid SET status=CASE WHEN user_id=#{userId} AND status='leading' THEN 'won' ELSE 'outbid' END
+        WHERE auction_id=#{auctionId}
+    </update>
+
+    <select id="selectAuctionDeposits" resultType="map">
+        SELECT deposit_id AS depositId,auction_id AS auctionId,user_id AS userId,amount,status,accepted_rules AS acceptedRules
+        FROM auc_deposit WHERE auction_id=#{auctionId} AND status='frozen' FOR UPDATE
+    </select>
+
+    <update id="forfeitLiveDeposit">
+        UPDATE auc_deposit SET status='deducted',forfeited_amount=amount,
+          review_reason='按参拍时确认的直播规则处理取消或超时未付',reviewed_by='live-system',reviewed_at=NOW(),updated_at=NOW()
+        WHERE deposit_id=#{depositId} AND status='frozen'
+          AND JSON_UNQUOTE(JSON_EXTRACT(accepted_rules,'$.channel'))='live'
+          AND JSON_UNQUOTE(JSON_EXTRACT(accepted_rules,'$.penaltyMode'))='automatic'
+    </update>
+    <update id="updateDepositStatus">
+        UPDATE auc_deposit SET status=#{toStatus},updated_at=NOW()
+        WHERE deposit_id=#{depositId} AND status=#{fromStatus}
+    </update>
+
+    <select id="lockActiveAuctionForGoods" resultType="map">
+        SELECT auction_id AS auctionId FROM auc_auction
+        WHERE goods_id = #{goodsId} AND status IN ('preview', 'running', 'paused') LIMIT 1 FOR UPDATE
+    </select>
+
+    <select id="selectMerchantTypeConfig" resultType="string">
+        SELECT config_value FROM auc_app_config WHERE config_key=#{key} AND is_secret=0 LIMIT 1
+    </select>
+    <select id="selectBusinessFeesConfig" resultType="string">
+        SELECT config_value FROM auc_app_config WHERE config_key='business.fees' LIMIT 1
+    </select>
+    <select id="findExhibitionRegistration" resultType="long">
+        SELECT feedback_id FROM auc_feedback WHERE user_id=#{userId} AND feedback_type='activity_registration'
+        AND content=#{content} ORDER BY feedback_id LIMIT 1 FOR UPDATE
+    </select>
+    <update id="updateGoodsVarietiesConfig">
+        UPDATE auc_app_config SET config_value=#{value},updated_by=#{operator},updated_at=NOW()
+        WHERE config_id=#{id} AND config_key='goods.varieties' AND BINARY config_value=BINARY #{expected}
+    </update>
+    <update id="updateBusinessFeesConfig">
+        UPDATE auc_app_config SET config_value=#{value},updated_by=#{operator},updated_at=NOW()
+        WHERE config_id=#{id} AND config_key='business.fees' AND BINARY config_value=BINARY #{expected}
+    </update>
+    <select id="selectTradeRulesConfig" resultType="string">
+        SELECT config_value FROM auc_app_config WHERE config_key='auction.trade_rules' LIMIT 1
+    </select>
+    <update id="markDepositReview">
+        UPDATE auc_deposit SET status='review',review_reason=#{reason},updated_at=NOW()
+        WHERE deposit_id=#{depositId} AND status='frozen'
+    </update>
+    <update id="resolveDepositReview">
+        UPDATE auc_deposit SET status=#{status},forfeited_amount=#{forfeitedAmount},review_reason=#{reason},reviewed_by=#{reviewedBy},reviewed_at=NOW(),updated_at=NOW()
+        WHERE deposit_id=#{depositId} AND status='review'
+    </update>
+
+    <select id="selectContent" parameterType="map" resultType="map">
+        SELECT content_id AS id, content_id AS contentId, submitter_user_id AS submitterUserId,
+               content_type AS contentType, related_goods_id AS relatedGoodsId, title,
+               CONCAT_WS(' · ', author, CONCAT(view_count, '次浏览')) AS meta,
+               cover_image AS image, gallery_images AS galleryImages, summary, content, author, video_url AS videoUrl, location,
+               start_time AS startTime, end_time AS endTime, view_count AS viewCount,
+               sort_no AS sortNo, status, reject_reason AS rejectReason,
+               published_at AS publishedAt, created_at AS createdAt
+        FROM auc_content
+        <where>
+            <if test="publicOnly == true">status = 'published'</if>
+            <if test="contentType != null and contentType != ''">AND content_type = #{contentType}</if>
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="keyword != null and keyword != ''">AND title LIKE CONCAT('%', #{keyword}, '%')</if>
+            <if test="submitterUserId != null">AND submitter_user_id = #{submitterUserId}</if>
+            <if test="playableOnly == true">AND video_url IS NOT NULL AND TRIM(video_url) != ''</if>
+        </where>
+        ORDER BY sort_no ASC, published_at DESC, content_id DESC LIMIT #{limit}
+    </select>
+
+    <select id="selectContentById" resultType="map">
+        SELECT content_id AS id, content_id AS contentId, submitter_user_id AS submitterUserId,
+               content_type AS contentType, related_goods_id AS relatedGoodsId, title,
+               CONCAT_WS(' · ', author, CONCAT(view_count, '次浏览')) AS meta,
+               cover_image AS image, gallery_images AS galleryImages, summary, content, author, video_url AS videoUrl, location,
+               start_time AS startTime, end_time AS endTime, view_count AS viewCount, status,
+               reject_reason AS rejectReason, published_at AS publishedAt, submission_version AS submissionVersion
+        FROM auc_content WHERE content_id = #{contentId} LIMIT 1
+    </select>
+
+    <update id="increaseContentViews">UPDATE auc_content SET view_count = view_count + 1 WHERE content_id = #{contentId}</update>
+
+    <select id="lockContent" resultType="long">SELECT content_id FROM auc_content WHERE content_id=#{contentId} FOR UPDATE</select>
+    <select id="selectMerchantArticles" parameterType="map" resultType="map">
+        SELECT content_id AS id,title,cover_image AS image,summary,status,reject_reason AS rejectReason,
+          created_at AS createdAt,updated_at AS updatedAt,published_at AS publishedAt,submission_version AS submissionVersion
+        FROM auc_content WHERE submitter_user_id=#{userId} AND content_type='article'
+        <if test="status != null and status != ''">AND status=#{status}</if>
+        ORDER BY updated_at DESC,content_id DESC LIMIT 21 OFFSET #{offset}
+    </select>
+    <insert id="insertMerchantArticle" parameterType="map" useGeneratedKeys="true" keyProperty="contentId">
+        INSERT INTO auc_content(submitter_user_id,content_type,title,cover_image,gallery_images,summary,content,author,status,submission_version)
+        VALUES(#{submitterUserId},'article',#{title},#{coverImage},#{galleryImages},#{summary},#{content},#{author},'pending',1)
+    </insert>
+    <update id="resubmitMerchantArticle" parameterType="map">
+        UPDATE auc_content SET title=#{title},cover_image=#{coverImage},gallery_images=#{galleryImages},summary=#{summary},
+          content=#{content},author=#{author},status='pending',reject_reason=NULL,published_at=NULL,
+          submission_version=submission_version+1,updated_at=NOW()
+        WHERE content_id=#{contentId} AND submitter_user_id=#{submitterUserId} AND content_type='article' AND status IN ('draft','rejected','offline')
+    </update>
+
+    <select id="selectPosts" parameterType="map" resultType="map">
+        SELECT p.post_id AS id, p.post_id AS postId, p.user_id AS userId, u.nickname AS author,
+               u.avatar, p.content, JSON_UNQUOTE(JSON_EXTRACT(p.images, '$[0]')) AS image,
+               p.images, p.video_url AS videoUrl, p.related_goods_id AS relatedGoodsId, g.artist_id AS artistId,
+               g.title AS relatedGoodsTitle, g.cover_image AS relatedGoodsImage,
+               g.price AS relatedGoodsPrice, g.status AS relatedGoodsStatus, p.like_count AS likes,
+               p.comment_count AS comments, p.status, p.reject_reason AS rejectReason,
+               p.created_at AS createdAt, DATE_FORMAT(p.created_at, '%Y-%m-%d') AS date
+        FROM auc_post p JOIN auc_user u ON u.user_id = p.user_id
+        LEFT JOIN auc_goods g ON g.goods_id = p.related_goods_id
+        <where>
+            p.status &lt;&gt; 'deleted'
+            <if test="publicOnly == true">AND p.status = 'published'</if>
+            <if test="status != null and status != ''">AND p.status = #{status}</if>
+            <if test="userId != null">AND p.user_id = #{userId}</if>
+            <if test="artistId != null">AND g.artist_id = #{artistId}</if>
+            <if test="keyword != null and keyword != ''">AND p.content LIKE CONCAT('%', #{keyword}, '%')</if>
+        </where>
+        ORDER BY p.created_at DESC LIMIT #{limit}
+    </select>
+
+    <select id="selectFollowingPosts" resultType="map">
+        SELECT p.post_id AS id, p.post_id AS postId, p.user_id AS userId, u.nickname AS author,
+               u.avatar, p.content, JSON_UNQUOTE(JSON_EXTRACT(p.images, '$[0]')) AS image,
+               p.images, p.video_url AS videoUrl, p.related_goods_id AS relatedGoodsId, g.artist_id AS artistId,
+               g.title AS relatedGoodsTitle, g.cover_image AS relatedGoodsImage,
+               g.price AS relatedGoodsPrice, g.status AS relatedGoodsStatus, p.like_count AS likes,
+               p.comment_count AS comments, p.status, p.reject_reason AS rejectReason,
+               p.created_at AS createdAt, DATE_FORMAT(p.created_at, '%Y-%m-%d') AS date
+        FROM auc_follow f
+        JOIN auc_post p ON f.target_type = 'user' AND p.user_id = f.target_id AND p.status = 'published'
+        JOIN auc_user u ON u.user_id = p.user_id
+        LEFT JOIN auc_goods g ON g.goods_id = p.related_goods_id
+        WHERE f.user_id = #{userId}
+        ORDER BY p.created_at DESC LIMIT 100
+    </select>
+
+    <select id="countPostsByUser" resultType="int">
+        SELECT COUNT(*) FROM auc_post WHERE user_id = #{userId} AND status &lt;&gt; 'deleted'
+    </select>
+
+    <select id="selectPostById" resultType="map">
+        SELECT p.post_id AS id, p.post_id AS postId, p.user_id AS userId, u.nickname AS author,
+               u.avatar, p.content, JSON_UNQUOTE(JSON_EXTRACT(p.images, '$[0]')) AS image,
+               p.images, p.video_url AS videoUrl, p.related_goods_id AS relatedGoodsId, g.artist_id AS artistId,
+               g.title AS relatedGoodsTitle, g.cover_image AS relatedGoodsImage,
+               g.price AS relatedGoodsPrice, g.status AS relatedGoodsStatus, p.like_count AS likes,
+               p.comment_count AS comments, p.status, p.created_at AS createdAt,
+               DATE_FORMAT(p.created_at, '%Y-%m-%d') AS date
+        FROM auc_post p
+        JOIN auc_user u ON u.user_id = p.user_id
+        LEFT JOIN auc_goods g ON g.goods_id = p.related_goods_id
+        WHERE p.post_id = #{postId} AND p.status &lt;&gt; 'deleted' LIMIT 1
+    </select>
+
+    <select id="selectComments" resultType="map">
+        SELECT c.comment_id AS id, c.comment_id AS commentId, c.user_id AS userId,
+               u.nickname, u.avatar, c.parent_id AS parentId, c.content, c.created_at AS createdAt
+        FROM auc_comment c JOIN auc_user u ON u.user_id = c.user_id
+        WHERE c.post_id = #{postId} AND c.status = 1
+          AND EXISTS (SELECT 1 FROM auc_post p WHERE p.post_id=c.post_id AND p.status &lt;&gt; 'deleted')
+        ORDER BY c.created_at ASC
+    </select>
+
+    <insert id="insertPost" parameterType="map" useGeneratedKeys="true" keyProperty="postId">
+        INSERT INTO auc_post (user_id, content, images, video_url, related_goods_id, status)
+        VALUES (#{userId}, #{content}, #{images}, #{videoUrl}, #{relatedGoodsId}, 'pending')
+    </insert>
+
+    <insert id="insertComment" parameterType="map" useGeneratedKeys="true" keyProperty="commentId">
+        INSERT INTO auc_comment (post_id, user_id, parent_id, content, status)
+        SELECT #{postId}, #{userId}, #{parentId}, #{content}, 1 FROM auc_post
+        WHERE post_id=#{postId} AND status='published'
+    </insert>
+
+    <update id="increasePostComments">UPDATE auc_post SET comment_count = comment_count + 1 WHERE post_id = #{postId} AND status='published'</update>
+    <insert id="insertPostLike">INSERT IGNORE INTO auc_post_like (post_id, user_id) SELECT #{postId}, #{userId} FROM auc_post WHERE post_id=#{postId} AND status='published'</insert>
+    <delete id="deletePostLike">DELETE FROM auc_post_like WHERE post_id = #{postId} AND user_id = #{userId} AND EXISTS (SELECT 1 FROM auc_post p WHERE p.post_id=#{postId} AND p.status='published')</delete>
+    <update id="updatePostLikeCount">UPDATE auc_post SET like_count = GREATEST(like_count + #{delta}, 0) WHERE post_id = #{postId} AND status='published'</update>
+
+    <select id="selectCart" resultType="map">
+        SELECT c.cart_id AS id, c.cart_id AS cartId, c.goods_id AS goodsId, c.sku_id AS skuId, c.accessory_sku_id AS accessorySkuId, c.quantity, c.selected,
+               CONCAT_WS(' · ',COALESCE(NULLIF(a.option_name,''),a.spec_text),NULLIF(a.spec_text,a.option_name),NULLIF(a.size_text,'')) AS accessoryLabel,
+               CAST(a.price AS CHAR) AS accessoryPrice,
+               g.title, s.group_type AS groupType, COALESCE(s.option_name,s.spec_text) AS optionName,
+               COALESCE(s.spec_text, CONCAT_WS(' | ', g.material, g.size_text)) AS meta, s.spec_text AS specText, COALESCE(NULLIF(s.size_text,''),g.size_text) AS sizeText,
+               CAST((CASE WHEN c.sku_id=0 THEN g.price ELSE s.price END)+COALESCE(a.price,0) AS CHAR) AS price,
+               COALESCE(NULLIF(s.image,''),g.cover_image) AS image,
+               CASE WHEN g.has_skus=0 AND c.sku_id=0 AND c.accessory_sku_id=0 THEN g.stock
+                    WHEN g.has_skus=1 AND s.active=1 AND c.accessory_sku_id=0 THEN s.stock
+                    WHEN g.has_skus=1 AND s.active=1 AND s.group_type='main' AND a.active=1 AND a.group_type='accessory'
+                      THEN LEAST(s.stock,a.stock) ELSE 0 END AS stock,
+               g.status, g.audit_status AS auditStatus, g.storefront_hidden AS storefrontHidden, g.goods_type AS goodsType,
+               g.merchant_id AS merchantId, m.name AS merchantName,
+               CAST(((CASE WHEN c.sku_id=0 THEN g.price ELSE COALESCE(s.price,0) END)+COALESCE(a.price,0))*c.quantity AS CHAR) AS subtotal, c.updated_at AS updatedAt
+        FROM auc_cart c JOIN auc_goods g ON g.goods_id=c.goods_id
+        LEFT JOIN auc_goods_sku s ON s.goods_id=c.goods_id AND s.sku_id=c.sku_id
+        LEFT JOIN auc_goods_sku a ON a.goods_id=c.goods_id AND a.sku_id=c.accessory_sku_id
+        LEFT JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+        WHERE c.user_id=#{userId} ORDER BY c.updated_at DESC,c.cart_id
+    </select>
+    <select id="lockCartQuantity" resultType="java.lang.Integer">
+        SELECT quantity FROM auc_cart WHERE user_id=#{userId} AND goods_id=#{goodsId} AND sku_id=#{skuId} AND accessory_sku_id=#{accessorySkuId} FOR UPDATE
+    </select>
+    <select id="cartComponentQuantity" resultType="int">
+        SELECT COALESCE(SUM(quantity),0) FROM auc_cart WHERE user_id=#{userId} AND goods_id=#{goodsId}
+          AND (sku_id=#{skuId} OR accessory_sku_id=#{skuId}) FOR UPDATE
+    </select>
+    <insert id="upsertCart">
+        INSERT INTO auc_cart (user_id,goods_id,sku_id,accessory_sku_id,quantity,selected) VALUES (#{userId},#{goodsId},#{skuId},#{accessorySkuId},#{quantity},1)
+        ON DUPLICATE KEY UPDATE quantity=quantity+VALUES(quantity),selected=1,updated_at=NOW()
+    </insert>
+
+    <update id="updateCart">
+        UPDATE auc_cart
+        <set>
+            <if test="quantity != null">quantity = #{quantity},</if>
+            <if test="selected != null">selected = #{selected},</if>
+            updated_at = NOW()
+        </set>
+        WHERE cart_id = #{cartId} AND user_id = #{userId}
+    </update>
+
+    <delete id="deleteCart">DELETE FROM auc_cart WHERE cart_id = #{cartId} AND user_id = #{userId}</delete>
+    <delete id="deletePurchasedCartQuantity">
+        DELETE FROM auc_cart WHERE user_id=#{userId} AND goods_id=#{goodsId} AND sku_id=#{skuId}
+        AND accessory_sku_id=#{accessorySkuId} AND selected=1 AND quantity=#{quantity}
+    </delete>
+    <update id="subtractPurchasedCartQuantity">
+        UPDATE auc_cart SET quantity=quantity-#{quantity},updated_at=NOW()
+        WHERE user_id=#{userId} AND goods_id=#{goodsId} AND sku_id=#{skuId} AND accessory_sku_id=#{accessorySkuId} AND selected=1 AND quantity&gt;#{quantity}
+    </update>
+
+    <select id="selectAddresses" resultType="map">
+        SELECT address_id AS id, address_id AS addressId, receiver_name AS receiverName,
+               receiver_phone AS receiverPhone, country, province, city, district, detail, postal_code AS postalCode,
+               is_default AS isDefault, created_at AS createdAt, updated_at AS updatedAt
+        FROM auc_address WHERE user_id = #{userId} ORDER BY is_default DESC, updated_at DESC
+    </select>
+
+    <select id="selectAddress" resultType="map">
+        SELECT address_id AS addressId, user_id AS userId, receiver_name AS receiverName,
+               receiver_phone AS receiverPhone, country, province, city, district, detail,
+               postal_code AS postalCode, is_default AS isDefault
+        FROM auc_address WHERE address_id = #{addressId} AND user_id = #{userId} LIMIT 1
+    </select>
+
+    <update id="clearDefaultAddress">UPDATE auc_address SET is_default = 0 WHERE user_id = #{userId}</update>
+
+    <update id="setDefaultAddress">
+        UPDATE auc_address SET is_default = 1, updated_at = NOW()
+        WHERE address_id = #{addressId} AND user_id = #{userId}
+    </update>
+
+    <insert id="insertAddress" parameterType="map" useGeneratedKeys="true" keyProperty="addressId">
+        INSERT INTO auc_address (user_id, receiver_name, receiver_phone, country, province, city, district, detail, postal_code, is_default)
+        VALUES (#{userId}, #{receiverName}, #{receiverPhone}, #{country}, #{province}, #{city}, #{district}, #{detail}, #{postalCode}, #{isDefault})
+    </insert>
+
+    <update id="updateAddress" parameterType="map">
+        UPDATE auc_address SET receiver_name = #{receiverName}, receiver_phone = #{receiverPhone},
+               country = #{country}, province = #{province}, city = #{city}, district = #{district}, detail = #{detail},
+               postal_code = #{postalCode}, is_default = #{isDefault}, updated_at = NOW()
+        WHERE address_id = #{addressId} AND user_id = #{userId}
+    </update>
+
+    <delete id="deleteAddress">DELETE FROM auc_address WHERE address_id = #{addressId} AND user_id = #{userId}</delete>
+
+    <select id="lockTradingMerchant" resultType="string">
+        SELECT status FROM auc_merchant WHERE merchant_id=#{merchantId} FOR UPDATE
+    </select>
+    <insert id="snapshotShopOrder">
+        INSERT INTO auc_shop_fund_order(order_id,merchant_id,host_rate)
+        SELECT s.order_id,s.merchant_id,COALESCE(f.host_rate,0) FROM auc_order_settlement s
+        LEFT JOIN auc_shop_funds f ON f.merchant_id=s.merchant_id WHERE s.order_id=#{oid}
+    </insert>
+    <sql id="storeAuctionLinkJoins">
+        JOIN auc_goods g ON g.goods_id=a.goods_id JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+        JOIN live_room_auction_link k ON k.auction_id=a.auction_id JOIN live_room r ON r.id=k.room_id
+        LEFT JOIN live_official_room official ON official.room_id=r.id
+        LEFT JOIN live_room_store_owner owner ON owner.room_id=r.id
+        LEFT JOIN auc_platform_shop platform ON platform.shop_id=1 AND platform.merchant_id=official.merchant_id
+    </sql>
+    <sql id="validStoreAuctionLink">
+        (r.mode='auction' OR k.market_link=1) AND r.status IN ('live','preview','ended')
+        AND m.status='approved' AND g.storefront_hidden=0 AND g.audit_status='approved' AND g.status='on_sale' AND g.stock&gt;0
+        AND ((platform.merchant_id IS NOT NULL AND (m.merchant_id=official.merchant_id OR
+            (k.market_link=1 AND EXISTS(SELECT 1 FROM live_room_consignment c WHERE c.room_id=r.id AND c.goods_id=g.goods_id AND c.merchant_id=g.merchant_id))))
+        OR (official.room_id IS NULL AND (k.market_link=1 OR m.user_id=COALESCE(owner.owner_user_id,r.host_user_id))))
+    </sql>
+    <select id="countStoreAuctionLink" resultType="int">
+        SELECT COUNT(*) FROM auc_auction a <include refid="storeAuctionLinkJoins"/>
+        WHERE a.auction_id=#{aid} AND r.id=#{rid} AND <include refid="validStoreAuctionLink"/>
+    </select>
+    <select id="storeProxyCandidates" resultType="map">
+        SELECT p.user_id,p.maximum FROM auc_auction a <include refid="storeAuctionLinkJoins"/>
+        JOIN live_proxy_bid p ON p.auction_id=a.auction_id AND p.source_room_id=r.id
+        JOIN auc_user u ON u.user_id=p.user_id
+        WHERE a.auction_id=#{aid} AND <include refid="validStoreAuctionLink"/>
+          AND r.status='live' AND r.mode='auction' AND p.active=1
+          AND u.status=1 AND u.password_change_required=0 AND u.user_id NOT IN (r.host_user_id,m.user_id)
+          AND EXISTS(SELECT 1 FROM auc_deposit d WHERE d.auction_id=a.auction_id AND d.user_id=u.user_id AND d.status='frozen')
+          AND NOT EXISTS(SELECT 1 FROM live_restriction x WHERE x.user_id=u.user_id AND x.room_id IN (0,r.id) AND x.blocked=1)
+        ORDER BY p.maximum DESC,p.priority_seq,p.id LIMIT 2 FOR UPDATE
+    </select>
+    <insert id="recordStoreBidOrigin">
+        INSERT INTO auc_shop_bid_origin(bid_id,room_id,host_id)
+        SELECT b.bid_id,r.id,r.host_user_id FROM auc_bid b JOIN auc_auction a ON a.auction_id=b.auction_id
+        <include refid="storeAuctionLinkJoins"/>
+        WHERE b.bid_id=#{bidId} AND r.id=#{rid} AND <include refid="validStoreAuctionLink"/>
+    </insert>
+    <update id="assignShopHost">
+        UPDATE auc_shop_fund_order k JOIN auc_order_settlement s ON s.order_id=k.order_id
+        JOIN auc_order o ON o.order_id=k.order_id
+        LEFT JOIN live_lot l ON l.auction_id=o.auction_id
+        LEFT JOIN auc_bid b ON b.auction_id=o.auction_id AND b.user_id=o.user_id AND b.status='won'
+        LEFT JOIN auc_shop_bid_origin origin ON origin.bid_id=b.bid_id
+        LEFT JOIN auc_auction a ON a.auction_id=o.auction_id
+        LEFT JOIN auc_goods g ON g.merchant_id=k.merchant_id AND g.goods_id=COALESCE(a.goods_id,
+            (SELECT MIN(i.goods_id) FROM auc_order_item i WHERE i.order_id=k.order_id HAVING COUNT(DISTINCT i.goods_id)=1))
+        JOIN live_room r ON r.id=COALESCE(#{rid,jdbcType=BIGINT},origin.room_id,l.room_id)
+        SET k.room_id=r.id,k.host_rate=COALESCE(g.distribution_rate,k.host_rate),k.host_id=NULLIF(COALESCE(origin.host_id,r.host_user_id),s.seller_user_id),
+          k.host_amount=IF(COALESCE(origin.host_id,r.host_user_id)=s.seller_user_id,0,ROUND((s.commission_base-s.commission_amount)*COALESCE(g.distribution_rate,k.host_rate)/100,2))
+        WHERE k.order_id=#{oid} AND k.room_id IS NULL AND s.status='pending'
+    </update>
+    <select id="shopOrderSplit" resultType="map">
+        SELECT merchant_id AS merchantId,host_id AS hostId,host_amount AS hostAmount FROM auc_shop_fund_order WHERE order_id=#{oid}
+    </select>
+    <insert id="creditShop">
+        INSERT INTO auc_shop_funds(merchant_id,available) VALUES(#{mid},#{amount}) ON DUPLICATE KEY UPDATE available=available+VALUES(available)
+    </insert>
+    <insert id="creditShopHost">
+        INSERT INTO live_income_account(user_id,available) VALUES(#{uid},#{amount}) ON DUPLICATE KEY UPDATE available=available+VALUES(available)
+    </insert>
+    <insert id="recordShopHostIncome">
+        INSERT INTO live_income_ledger(tx_key,user_id,amount,balance_after,remark)
+        SELECT CONCAT('SHOP_',#{oid}),user_id,#{amount},available,CONCAT('直播代销佣金 · 订单 #',#{oid}) FROM live_income_account WHERE user_id=#{uid}
+    </insert>
+    <insert id="insertOrderSettlement">
+        INSERT INTO auc_order_settlement (order_id,order_no,merchant_id,seller_user_id,order_type,
+          gross_amount,freight_amount,commission_base,commission_rate,commission_amount,net_amount)
+        SELECT order_id,order_no,merchant_id,seller_user_id,order_type,gross,freight_amount,
+          gross-freight_amount,commission_rate,ROUND((gross-freight_amount)*commission_rate/100,2),
+          gross-ROUND((gross-freight_amount)*commission_rate/100,2)
+        FROM (SELECT o.*,m.user_id AS seller_user_id,
+          CASE WHEN o.order_type='auction' THEN #{auctionCommissionRate} ELSE #{mallCommissionRate} END AS commission_rate,
+          o.pay_amount + CASE WHEN o.order_type='auction' THEN o.discount_amount ELSE 0 END AS gross
+          FROM auc_order o JOIN auc_merchant m ON m.merchant_id=o.merchant_id
+          WHERE o.order_id=#{orderId}
+          AND CASE WHEN o.order_type='auction' THEN #{auctionCommissionRate} ELSE #{mallCommissionRate} END BETWEEN 1 AND 20
+          AND m.user_id IS NOT NULL AND o.pay_amount &gt;= 0 AND o.freight_amount &gt;= 0) snapshot
+        WHERE gross &gt;= freight_amount AND gross &lt;= 999999999999.99
+    </insert>
+    <select id="lockOrderSettlement" resultType="map">
+        SELECT order_id AS orderId,order_no AS orderNo,seller_user_id AS sellerUserId,
+          gross_amount AS grossAmount,freight_amount AS freightAmount,commission_base AS commissionBase,
+          commission_rate AS commissionRate,commission_amount AS commissionAmount,net_amount AS netAmount,status
+        FROM auc_order_settlement WHERE order_id=#{orderId} FOR UPDATE
+    </select>
+    <select id="selectSettlementPayment" resultType="map">
+        SELECT o.status,o.paid_at AS paidAt,o.pay_amount AS payAmount,o.order_type AS orderType,
+          o.discount_amount AS discountAmount,
+          COALESCE((SELECT SUM(p.amount) FROM auc_payment p WHERE p.order_id=o.order_id AND p.status='success'),0) AS cashPaid,
+          CASE WHEN o.order_type='auction' AND EXISTS(SELECT 1 FROM auc_deposit d
+            WHERE d.auction_id=o.auction_id AND d.user_id=o.user_id AND d.status IN ('applied','deducted')
+            AND d.amount &gt;= o.discount_amount) THEN o.discount_amount ELSE 0 END AS depositPaid
+        FROM auc_order o WHERE o.order_id=#{orderId}
+    </select>
+    <update id="completeOrderSettlement">
+        UPDATE auc_order_settlement SET status='settled',settled_at=NOW() WHERE order_id=#{orderId} AND status='pending'
+    </update>
+    <update id="queueDepositRefund">
+        UPDATE live_deposit_order SET status='refund_pending',reason=#{reason},next_attempt=NULL WHERE order_id=#{orderId} AND status='held'
+    </update>
+    <update id="settleDepositOrder">
+        UPDATE live_deposit_order SET status=#{status},completed_at=CURRENT_TIMESTAMP(3) WHERE order_id=#{orderId} AND status='held'
+    </update>
+    <update id="completeDepositOrder">
+        UPDATE auc_order SET status='completed',completed_at=NOW(),version=version+1 WHERE order_id=#{orderId} AND order_type='live_deposit' AND status='pending_shipment'
+    </update>
+    <update id="flagDepositOrder">
+        UPDATE live_deposit_order SET last_error=#{message} WHERE order_id=#{orderId}
+    </update>
+    <update id="cancelOrderSettlement">
+        UPDATE auc_order_settlement SET status='cancelled' WHERE order_id=#{orderId} AND status='pending'
+    </update>
+
+    <insert id="insertOrder" parameterType="map" useGeneratedKeys="true" keyProperty="orderId">
+        INSERT INTO auc_order (order_no, user_id, merchant_id, auction_id, order_type, status,
+            goods_amount, freight_amount, discount_amount, pay_amount, address_snapshot, buyer_remark, auction_rules, payment_deadline)
+        VALUES (#{orderNo}, #{userId}, #{merchantId}, #{auctionId}, #{orderType}, #{status},
+            #{goodsAmount}, #{freightAmount}, #{discountAmount}, #{payAmount}, CAST(#{addressSnapshot} AS JSON), #{buyerRemark}, #{auctionRules},
+            <choose>
+                <when test="paymentHours != null">DATE_ADD(NOW(), INTERVAL #{paymentHours} HOUR)</when>
+                <otherwise>#{paymentDeadline}</otherwise>
+            </choose>)
+    </insert>
+
+    <insert id="insertOrderItem" parameterType="map" useGeneratedKeys="true" keyProperty="itemId">
+        INSERT INTO auc_order_item (order_id, goods_id, sku_id, accessory_sku_id, accessory_label, accessory_price, group_type, option_name, spec_text, title, cover_image, price, quantity, total_amount,
+                                    size_text, weight_grams, art_category, goods_version, trade_terms, terms_confirmed)
+        VALUES (#{orderId}, #{goodsId}, COALESCE(#{skuId},0), COALESCE(#{accessorySkuId},0), #{accessoryLabel}, #{accessoryPrice}, #{groupType}, #{optionName}, #{specText}, #{title}, #{image}, #{price}, #{quantity}, #{totalAmount},
+                #{sizeText}, #{weightGrams}, #{artCategory}, #{version}, #{tradeTerms}, COALESCE(#{termsConfirmed},0))
+    </insert>
+
+    <select id="selectOrders" parameterType="map" resultType="map">
+        SELECT o.order_id AS id, o.order_id AS orderId, o.order_no AS orderNo, o.user_id AS userId,
+               o.merchant_id AS merchantId, m.name AS merchantName, o.auction_id AS auctionId,
+               o.order_type AS orderType, o.status, o.auction_rules AS auctionRules, CAST(o.goods_amount AS CHAR) AS goodsAmount,
+               CAST(o.freight_amount AS CHAR) AS freightAmount, CAST(o.discount_amount AS CHAR) AS discountAmount,
+               CAST(o.pay_amount AS CHAR) AS payAmount, o.buyer_remark AS buyerRemark,
+               i.goods_id AS goodsId, i.sku_id AS skuId, COALESCE(i.group_type,IF(i.sku_id>0,'main',NULL)) AS groupType,
+               i.accessory_sku_id AS accessorySkuId, i.accessory_label AS accessoryLabel, CAST(i.accessory_price AS CHAR) AS accessoryPrice,
+               COALESCE(i.option_name,IF(i.sku_id>0,i.spec_text,NULL)) AS optionName, i.spec_text AS specText,
+               i.size_text AS sizeText, i.title, i.cover_image AS image, i.quantity, s.carrier_code AS carrierCode,
+               s.carrier_name AS carrierName, s.tracking_no AS trackingNo, o.created_at AS createdAt, o.updated_at AS updatedAt,
+               s.trace_state AS traceState, JSON_UNQUOTE(JSON_EXTRACT(s.trace_json, '$.items[0].context')) AS latestTrace,
+               JSON_UNQUOTE(JSON_EXTRACT(s.trace_json, '$.items[0].time')) AS latestTraceAt,
+               o.paid_at AS paidAt, o.shipped_at AS shippedAt, o.received_at AS receivedAt
+        FROM auc_order o JOIN auc_order_item i ON i.order_id = o.order_id
+        LEFT JOIN auc_merchant m ON m.merchant_id = o.merchant_id
+        LEFT JOIN auc_shipment s ON s.order_id = o.order_id
+        <where>
+            o.order_type NOT IN ('live_gift_recharge','live_gift_bag')
+            <if test="userId != null">AND o.user_id = #{userId}</if>
+            <if test="merchantId != null">AND o.merchant_id = #{merchantId}</if>
+            <if test="status != null and status != ''">
+                <choose><when test="status == 'pending_shipment'">AND o.status IN ('paid','pending_shipment')</when><otherwise>AND o.status = #{status}</otherwise></choose>
+            </if>
+            <if test="keyword != null and keyword != ''">AND (o.order_no LIKE CONCAT('%', #{keyword}, '%') OR i.title LIKE CONCAT('%', #{keyword}, '%'))</if>
+        </where>
+        ORDER BY <if test="status == 'shipped'">o.shipped_at DESC,</if> o.created_at DESC, o.order_id DESC, i.item_id LIMIT #{limit}
+    </select>
+
+    <select id="selectOrderCounts" parameterType="map" resultType="map">
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(status='pending_payment'),0) AS pendingPayment,
+               COALESCE(SUM(status IN ('paid','pending_shipment')),0) AS pendingShipment,
+               COALESCE(SUM(status='shipped'),0) AS shipped,
+               COALESCE(SUM(status='received'),0) AS received,
+               COALESCE(SUM(status='completed'),0) AS completed,
+               COALESCE(SUM(status='cancelled'),0) AS cancelled
+        FROM auc_order
+        <where>
+            order_type NOT IN ('live_gift_recharge','live_gift_bag')
+            <if test="userId != null">AND user_id=#{userId}</if>
+            <if test="merchantId != null">AND merchant_id=#{merchantId}</if>
+        </where>
+    </select>
+
+    <select id="selectOrder" resultType="map">
+        SELECT o.order_id AS id, o.order_id AS orderId, o.order_no AS orderNo, o.user_id AS userId,
+               buyer.nickname AS buyerNickname,
+               o.merchant_id AS merchantId, m.name AS merchantName, o.auction_id AS auctionId,
+               o.order_type AS orderType, o.status, CAST(o.goods_amount AS CHAR) AS goodsAmount,
+               CAST(o.freight_amount AS CHAR) AS freightAmount, CAST(o.discount_amount AS CHAR) AS discountAmount,
+               CAST(o.pay_amount AS CHAR) AS payAmount, CAST(o.address_snapshot AS CHAR) AS addressSnapshot,
+               o.buyer_remark AS buyerRemark, o.version, o.created_at AS createdAt, o.updated_at AS updatedAt,
+               s.carrier_code AS carrierCode, s.carrier_name AS carrierName, s.tracking_no AS trackingNo,
+               o.paid_at AS paidAt, o.shipped_at AS shippedAt, o.received_at AS receivedAt, o.completed_at AS completedAt, o.auction_rules AS auctionRules, o.payment_deadline AS paymentDeadline
+        FROM auc_order o LEFT JOIN auc_merchant m ON m.merchant_id = o.merchant_id
+        LEFT JOIN auc_user buyer ON buyer.user_id = o.user_id
+        LEFT JOIN auc_shipment s ON s.order_id = o.order_id
+        WHERE o.order_id = #{orderId}
+        <if test="userId != null">AND o.user_id = #{userId}</if>
+        LIMIT 1
+    </select>
+
+    <resultMap id="paymentLockedOrder" type="java.util.HashMap" autoMapping="true">
+        <result column="createdAt" property="createdAt" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+        <result column="paymentDeadline" property="paymentDeadline" javaType="java.util.Date" jdbcType="TIMESTAMP"/>
+    </resultMap>
+    <select id="lockOrder" resultMap="paymentLockedOrder">
+        SELECT order_id AS orderId, order_no AS orderNo, user_id AS userId, merchant_id AS merchantId,
+               status, pay_amount AS payAmount, discount_amount AS discountAmount, version, auction_id AS auctionId, order_type AS orderType, auction_rules AS auctionRules, payment_deadline AS paymentDeadline, created_at AS createdAt FROM auc_order
+        WHERE order_id = #{orderId} AND user_id = #{userId} FOR UPDATE
+    </select>
+
+    <select id="selectOrderItems" resultType="map">
+        SELECT item_id AS itemId, goods_id AS goodsId, sku_id AS skuId, COALESCE(group_type,IF(sku_id>0,'main',NULL)) AS groupType,
+               accessory_sku_id AS accessorySkuId, accessory_label AS accessoryLabel, CAST(accessory_price AS CHAR) AS accessoryPrice,
+               COALESCE(option_name,IF(sku_id>0,spec_text,NULL)) AS optionName, spec_text AS specText, title, cover_image AS image,
+               CAST(price AS CHAR) AS price, quantity, CAST(total_amount AS CHAR) AS totalAmount,
+               size_text AS sizeText, CAST(weight_grams AS CHAR) AS weightGrams, art_category AS artCategory,
+               goods_version AS goodsVersion, created_at AS parameterSnapshotAt, trade_terms AS tradeTerms, terms_confirmed AS termsConfirmed
+        FROM auc_order_item WHERE order_id = #{orderId} ORDER BY item_id
+    </select>
+
+    <update id="updateOrderStatus">
+        UPDATE auc_order SET status = #{toStatus}, version = version + 1,
+        <if test="timeColumn != null and timeColumn != ''">${timeColumn} = NOW(),</if>
+        updated_at = NOW()
+        WHERE order_id = #{orderId} AND status = #{fromStatus} AND version = #{version}
+    </update>
+
+    <select id="selectOrdersToAutoClose" resultType="map">
+        SELECT order_id AS orderId,user_id AS userId FROM auc_order
+        WHERE status='pending_payment' AND ((auction_rules IS NULL AND created_at &lt; DATE_SUB(NOW(), INTERVAL 30 MINUTE)) OR (auction_rules IS NOT NULL AND payment_deadline &lt;= NOW()))
+        ORDER BY created_at LIMIT 100
+    </select>
+
+    <select id="selectOrdersToAutoReceive" resultType="map">
+        SELECT order_id AS orderId,user_id AS userId FROM auc_order
+        WHERE status='shipped' AND shipped_at &lt; DATE_SUB(NOW(), INTERVAL 10 DAY)
+        ORDER BY shipped_at LIMIT 100
+    </select>
+
+    <insert id="insertPayment" parameterType="map" useGeneratedKeys="true" keyProperty="paymentId">
+        INSERT INTO auc_payment (payment_no, order_id, user_id, channel, amount, status)
+        VALUES (#{paymentNo}, #{orderId}, #{userId}, #{channel}, #{amount}, #{status})
+    </insert>
+
+    <select id="selectPaymentByNo" resultType="map">
+        SELECT payment_id AS paymentId, payment_no AS paymentNo, order_id AS orderId, user_id AS userId,
+               channel, amount, status, provider_trade_no AS providerTradeNo, paid_at AS paidAt
+        FROM auc_payment WHERE payment_no = #{paymentNo} LIMIT 1
+    </select>
+
+    <update id="markPaymentSuccess">
+        UPDATE auc_payment SET status = 'success', provider_trade_no = #{providerTradeNo},
+               notify_payload = #{payload}, paid_at = NOW(), updated_at = NOW()
+        WHERE payment_no = #{paymentNo} AND status = 'pending'
+    </update>
+
+    <insert id="insertShipment" parameterType="map" useGeneratedKeys="true" keyProperty="shipmentId">
+        INSERT INTO auc_shipment (order_id, carrier_code, carrier_name, tracking_no)
+        VALUES (#{orderId}, #{carrierCode}, #{carrierName}, #{trackingNo})
+        ON DUPLICATE KEY UPDATE carrier_code=VALUES(carrier_code), carrier_name=VALUES(carrier_name),
+          tracking_no=VALUES(tracking_no), shipped_at=NOW(), updated_at=NOW()
+    </insert>
+
+    <select id="selectShipment" resultType="map">
+        SELECT shipment_id AS shipmentId, order_id AS orderId, carrier_code AS carrierCode,
+               carrier_name AS carrierName, tracking_no AS trackingNo, CAST(trace_json AS CHAR) AS traceJson,
+               trace_state AS traceState, trace_message AS traceMessage,
+               subscription_status AS subscriptionStatus, last_queried_at AS lastQueriedAt,
+               last_pushed_at AS lastPushedAt, shipped_at AS shippedAt, updated_at AS updatedAt
+        FROM auc_shipment WHERE order_id = #{orderId} LIMIT 1
+    </select>
+
+    <insert id="insertReview" parameterType="map" useGeneratedKeys="true" keyProperty="reviewId">
+        INSERT INTO auc_review (order_id, goods_id, user_id, score, content, images, status)
+        VALUES (#{orderId}, #{goodsId}, #{userId}, #{score}, #{content}, #{images}, 1)
+    </insert>
+
+    <select id="selectReviews" resultType="map">
+        SELECT r.review_id AS id, r.review_id AS reviewId, u.nickname AS title,
+               CONCAT(r.score, ' 星 · ', r.content) AS meta, u.avatar AS image,
+               r.score, r.content, r.images, u.nickname, u.avatar, r.created_at AS createdAt
+        FROM auc_review r JOIN auc_user u ON u.user_id = r.user_id
+        WHERE r.goods_id = #{goodsId} AND r.status = 1 ORDER BY r.created_at DESC
+    </select>
+
+    <select id="selectReviewByOrder" resultType="map">
+        SELECT r.review_id AS reviewId, r.score AS reviewScore, r.content AS reviewContent,
+               CAST(r.images AS CHAR) AS reviewImages, r.created_at AS reviewedAt
+        FROM auc_review r WHERE r.order_id = #{orderId} AND r.status = 1
+        ORDER BY r.created_at DESC LIMIT 1
+    </select>
+
+    <select id="selectIdempotency" resultType="map">
+        SELECT idempotency_id AS idempotencyId, result_reference AS resultReference
+        FROM auc_idempotency WHERE user_id = #{userId} AND operation = #{operation}
+          AND request_key = #{requestKey} AND expires_at &gt; NOW() LIMIT 1
+    </select>
+
+    <insert id="insertIdempotency" parameterType="map">
+        INSERT INTO auc_idempotency (user_id, request_key, operation, result_reference, expires_at)
+        VALUES (#{userId}, #{requestKey}, #{operation}, #{resultReference}, #{expiresAt})
+    </insert>
+
+    <insert id="toggleFavoriteInsert">INSERT IGNORE INTO auc_favorite (user_id, target_type, target_id) VALUES (#{userId}, #{targetType}, #{targetId})</insert>
+    <delete id="toggleFavoriteDelete">DELETE FROM auc_favorite WHERE user_id=#{userId} AND target_type=#{targetType} AND target_id=#{targetId}</delete>
+    <select id="countFavorite" resultType="int">SELECT COUNT(*) FROM auc_favorite WHERE user_id=#{userId} AND target_type=#{targetType} AND target_id=#{targetId}</select>
+
+    <select id="selectFavorites" resultType="map">
+        SELECT f.favorite_id AS favoriteId, f.target_type AS targetType, f.target_id AS targetId,
+               f.target_id AS goodsId,
+               g.goods_id AS id, g.title, CONCAT_WS(' | ', g.material, g.size_text) AS meta,
+               CAST(g.price AS CHAR) AS price, g.cover_image AS image, f.created_at AS createdAt
+        FROM auc_favorite f JOIN auc_goods g ON f.target_type='goods' AND g.goods_id=f.target_id
+        WHERE f.user_id=#{userId} AND g.storefront_hidden=0 AND g.audit_status='approved' ORDER BY f.created_at DESC
+    </select>
+
+    <insert id="toggleFollowInsert">INSERT IGNORE INTO auc_follow (user_id, target_type, target_id) VALUES (#{userId}, #{targetType}, #{targetId})</insert>
+    <delete id="toggleFollowDelete">DELETE FROM auc_follow WHERE user_id=#{userId} AND target_type=#{targetType} AND target_id=#{targetId}</delete>
+    <select id="countFollow" resultType="int">SELECT COUNT(*) FROM auc_follow WHERE user_id=#{userId} AND target_type=#{targetType} AND target_id=#{targetId}</select>
+    <update id="syncArtistFollowerCount">
+        UPDATE auc_artist SET follower_count=(SELECT COUNT(*) FROM auc_follow f WHERE f.target_type='artist' AND f.target_id=#{artistId})
+        WHERE artist_id=#{artistId}
+    </update>
+
+    <select id="selectFollowing" resultType="map">
+        SELECT f.target_id AS id, f.follow_id AS followId, f.target_type AS targetType, f.target_id AS targetId,
+               CASE f.target_type
+                 WHEN 'artist' THEN a.name
+                 WHEN 'merchant' THEN m.name
+                 WHEN 'user' THEN u.nickname
+                 ELSE CONCAT('关注对象 #', f.target_id)
+               END AS title,
+               CASE f.target_type
+                 WHEN 'artist' THEN CONCAT_WS(' · ', a.title, a.artist_type)
+                 WHEN 'merchant' THEN CONCAT_WS(' · ', m.region, m.merchant_type)
+                 WHEN 'user' THEN '平台用户'
+                 ELSE f.target_type
+               END AS meta,
+               CASE f.target_type WHEN 'artist' THEN a.avatar WHEN 'merchant' THEN COALESCE(m.logo,m.cover_image)
+                    WHEN 'user' THEN u.avatar ELSE NULL END AS image,
+               CASE f.target_type WHEN 'artist' THEN 'pages/artinst/artist_detail'
+                    WHEN 'merchant' THEN 'pages/artinst/store_info'
+                    WHEN 'user' THEN 'pages/find/find_info' ELSE NULL END AS itemRoute,
+               f.created_at AS createdAt
+        FROM auc_follow f
+        LEFT JOIN auc_artist a ON f.target_type='artist' AND a.artist_id=f.target_id
+        LEFT JOIN auc_merchant m ON f.target_type='merchant' AND m.merchant_id=f.target_id
+        LEFT JOIN auc_user u ON f.target_type='user' AND u.user_id=f.target_id
+        WHERE f.user_id=#{userId}
+        ORDER BY f.created_at DESC LIMIT 200
+    </select>
+
+    <select id="selectFollowers" resultType="map">
+        SELECT u.user_id AS id, f.follow_id AS followId, u.user_id AS userId, u.nickname AS title,
+               CASE #{targetType} WHEN 'artist' THEN '关注了该艺术家' WHEN 'merchant' THEN '关注了该机构' ELSE '关注了你' END AS meta,
+               u.avatar AS image, 'pages/find/find_info' AS itemRoute, f.created_at AS createdAt
+        FROM auc_follow f JOIN auc_user u ON u.user_id=f.user_id
+        WHERE f.target_type=#{targetType} AND f.target_id=#{targetId}
+        ORDER BY f.created_at DESC LIMIT 200
+    </select>
+
+    <select id="selectTeamMembers" resultType="map">
+        SELECT u.user_id AS id, u.user_id AS userId, u.nickname AS title,
+               CONCAT(CASE WHEN #{indirect} THEN '间推成员' ELSE '直推成员' END,
+                      ' · 注册时间 ', DATE_FORMAT(u.created_at,'%Y-%m-%d')) AS meta,
+               u.avatar AS image, 'pages/find/find_info' AS itemRoute, u.created_at AS createdAt
+        FROM auc_user u
+        <choose>
+            <when test="indirect">
+                JOIN auc_user direct_user ON direct_user.user_id=u.inviter_id
+                WHERE direct_user.inviter_id=#{userId}
+            </when>
+            <otherwise>
+                WHERE u.inviter_id=#{userId}
+            </otherwise>
+        </choose>
+        ORDER BY u.created_at DESC LIMIT 200
+    </select>
+
+    <insert id="upsertFootprint">
+        INSERT INTO auc_footprint (user_id, target_type, target_id) VALUES (#{userId}, #{targetType}, #{targetId})
+        ON DUPLICATE KEY UPDATE viewed_at=NOW()
+    </insert>
+
+    <select id="selectFootprints" resultType="map">
+        SELECT f.footprint_id AS footprintId, g.goods_id AS id, g.goods_id AS goodsId, g.title,
+               CONCAT_WS(' | ', g.material, g.size_text) AS meta, CAST(g.price AS CHAR) AS price,
+               g.cover_image AS image, f.viewed_at AS viewedAt
+        FROM auc_footprint f JOIN auc_goods g ON f.target_type='goods' AND g.goods_id=f.target_id
+        WHERE f.user_id=#{userId} AND g.storefront_hidden=0 AND g.audit_status='approved' ORDER BY f.viewed_at DESC
+    </select>
+    <delete id="clearFootprints">DELETE FROM auc_footprint WHERE user_id=#{userId}</delete>
+
+    <insert id="insertFeedback" parameterType="map" useGeneratedKeys="true" keyProperty="feedbackId">
+        INSERT INTO auc_feedback (user_id, feedback_type, content, images, contact, status)
+        VALUES (#{userId}, #{feedbackType}, #{content}, #{images}, #{contact}, 'pending')
+    </insert>
+
+    <select id="selectFeedback" resultType="map">
+        SELECT feedback_id AS id, feedback_id AS feedbackId, feedback_type AS feedbackType,
+               content AS title, CONCAT(CASE status WHEN 'resolved' THEN '已回复' ELSE '待处理' END, ' · ', DATE_FORMAT(created_at,'%Y-%m-%d %H:%i')) AS meta,
+               images, contact, reply, status, replied_at AS repliedAt, created_at AS createdAt
+        FROM auc_feedback WHERE user_id=#{userId} ORDER BY created_at DESC
+    </select>
+
+    <insert id="insertMerchantApplication" parameterType="map" useGeneratedKeys="true" keyProperty="merchantId">
+        INSERT INTO auc_merchant (user_id, merchant_type, artist_type, name, logo, cover_image, video_url, contact_name, contact_phone, region,
+          license_no, license_images, introduction, status)
+        VALUES (#{userId}, #{merchantType}, #{artistType}, #{name}, #{logo}, #{coverImage}, #{videoUrl}, #{contactName}, #{contactPhone}, #{region},
+          #{licenseNo}, #{licenseImages}, #{introduction}, 'pending')
+    </insert>
+
+    <select id="selectMerchantByUser" resultType="map">
+        SELECT merchant_id AS merchantId, merchant_type AS merchantType, artist_type AS artistType, name, logo, cover_image AS coverImage, video_url AS videoUrl,
+               contact_name AS contactName, contact_phone AS contactPhone, region, license_no AS licenseNo,
+               license_images AS licenseImages, introduction, status, reject_reason AS rejectReason,
+               created_at AS createdAt, updated_at AS updatedAt
+        FROM auc_merchant WHERE user_id=#{userId} ORDER BY merchant_id DESC LIMIT 1
+    </select>
+
+    <insert id="insertSellerGoods" parameterType="map" useGeneratedKeys="true" keyProperty="goodsId">
+        INSERT INTO auc_goods (merchant_id,artist_id,category_id,title,subtitle,cover_image,images,video_url,description,detail_images,
+          material,size_text,weight_grams,art_category,trade_terms,scene_text,subject_text,price,market_price,distribution_rate,stock,goods_type,status,audit_status)
+        VALUES (#{merchantId},#{artistId},#{categoryId},#{title},#{subtitle},#{coverImage},#{images},#{videoUrl},#{description},#{detailImages},
+          #{material},#{sizeText},#{weightGrams},#{artCategory},#{tradeTerms},#{sceneText},#{subjectText},#{price},#{marketPrice},#{distributionRate},#{stock},#{goodsType},'draft','pending')
+    </insert>
+
+    <update id="updateSellerGoods" parameterType="map">
+        UPDATE auc_goods SET artist_id=#{artistId},category_id=#{categoryId},title=#{title},subtitle=#{subtitle},
+          <if test="distributionRateProvided == true">distribution_rate=#{distributionRate},</if>
+          <if test="videoProvided == true">video_url=#{videoUrl},</if>
+          <if test="detailImagesProvided == true">detail_images=#{detailImages},</if>
+          cover_image=#{coverImage},images=#{images},description=#{description},material=#{material},size_text=#{sizeText},
+          weight_grams=#{weightGrams},art_category=#{artCategory},trade_terms=#{tradeTerms},
+          scene_text=#{sceneText},subject_text=#{subjectText},price=#{price},market_price=#{marketPrice},stock=#{stock},
+          goods_type=#{goodsType},status='draft',audit_status='pending',reject_reason=NULL,version=version+1,updated_at=NOW()
+        WHERE goods_id=#{goodsId} AND merchant_id=#{merchantId} AND status IN ('draft','off_sale','on_sale','sold_out')
+    </update>
+
+    <insert id="insertSellerArtist" parameterType="map" useGeneratedKeys="true" keyProperty="artistId">
+        INSERT INTO auc_artist (merchant_id,name,avatar,cover_image,artist_type,title,introduction,video_url,status)
+        VALUES (#{merchantId},#{name},#{avatar},#{coverImage},#{artistType},#{title},#{introduction},#{videoUrl},1)
+    </insert>
+
+    <select id="selectFirstArtistByMerchant" resultType="map">
+        SELECT artist_id AS artistId,merchant_id AS merchantId,name,avatar,cover_image AS coverImage,
+          artist_type AS artistType,title,introduction,video_url AS videoUrl,status
+        FROM auc_artist WHERE merchant_id=#{merchantId} ORDER BY artist_id LIMIT 1
+    </select>
+
+    <update id="updateSellerArtist" parameterType="map">
+        UPDATE auc_artist SET name=#{name},avatar=COALESCE(NULLIF(#{avatar},''),avatar),
+          cover_image=#{coverImage},artist_type=#{artistType},title=#{title},
+          introduction=#{introduction},video_url=#{videoUrl},updated_at=NOW()
+        WHERE artist_id=#{artistId} AND merchant_id=#{merchantId}
+    </update>
+
+    <update id="updateMerchantProfile" parameterType="map">
+        UPDATE auc_merchant SET name=#{name},contact_name=#{contactName},contact_phone=#{contactPhone},
+          region=#{region},introduction=#{introduction},logo=#{logo},cover_image=#{coverImage},video_url=#{videoUrl},updated_at=NOW()
+        WHERE merchant_id=#{merchantId} AND status='approved'
+    </update>
+
+    <insert id="insertSellerAuction" parameterType="map" useGeneratedKeys="true" keyProperty="auctionId">
+        INSERT INTO auc_auction (goods_id,start_price,current_price,bid_increment,deposit_amount,start_time,end_time,original_end_time,status,deposit_ratio,rule_snapshot)
+        VALUES (#{goodsId},#{startPrice},#{startPrice},#{bidIncrement},#{depositAmount},#{startTime},#{endTime},#{endTime},'preview',#{depositRatio},#{ruleSnapshot})
+    </insert>
+
+    <insert id="insertContentSubmission" parameterType="map" useGeneratedKeys="true" keyProperty="contentId">
+        INSERT INTO auc_content (submitter_user_id,content_type,title,cover_image,summary,content,author,video_url,status)
+        VALUES (#{submitterUserId},'video',#{title},#{coverImage},#{summary},#{summary},#{author},#{videoUrl},'pending')
+    </insert>
+
+    <select id="selectOrderForMerchant" resultType="map">
+        SELECT order_id AS orderId,user_id AS userId,merchant_id AS merchantId,status,version
+        FROM auc_order WHERE order_id=#{orderId} AND merchant_id=#{merchantId} FOR UPDATE
+    </select>
+
+    <select id="selectWalletTransactions" resultType="map">
+        SELECT tx_id AS id, tx_id AS txId, tx_no AS txNo, tx_type AS txType, direction,
+               CASE WHEN direction IN ('income', 'unfreeze') THEN CONCAT('+', CAST(amount AS CHAR))
+                    WHEN direction IN ('expense', 'freeze') THEN CONCAT('-', CAST(amount AS CHAR))
+                    ELSE CAST(amount AS CHAR) END AS price,
+               CONCAT(CASE tx_type
+                   WHEN 'withdrawal' THEN '提现申请'
+                   WHEN 'withdrawal_release' THEN '提现驳回退回'
+                   WHEN 'payment' THEN '订单支付'
+                   WHEN 'merchant_settlement' THEN '商家货款结算'
+                   WHEN 'deposit_freeze' THEN '竞拍保证金冻结'
+                   WHEN 'deposit_release' THEN '竞拍保证金退回'
+                   WHEN 'deposit_deduct' THEN '竞拍保证金扣除'
+                   WHEN 'deposit_apply' THEN '保证金抵扣货款'
+                   WHEN 'admin_credit' THEN '后台余额增加'
+                   WHEN 'admin_debit' THEN '后台余额扣减'
+                   WHEN 'refund' THEN '退款'
+                   ELSE tx_type END, ' · ', DATE_FORMAT(created_at,'%Y-%m-%d %H:%i')) AS meta,
+               balance_after AS balanceAfter, related_type AS relatedType, related_id AS relatedId,
+               remark AS title, created_at AS createdAt
+        FROM auc_wallet_tx WHERE user_id=#{userId} ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <insert id="insertWithdrawal" parameterType="map" useGeneratedKeys="true" keyProperty="withdrawalId">
+        INSERT INTO auc_withdrawal (withdrawal_no, user_id, amount, fee_rate, fee_amount, net_amount, account_name, bank_name,
+          bank_account_masked, bank_account_cipher, status)
+        VALUES (#{withdrawalNo}, #{userId}, #{amount}, #{feeRate}, #{feeAmount}, #{netAmount}, #{accountName}, #{bankName},
+          #{bankAccountMasked}, #{bankAccountCipher}, 'pending')
+    </insert>
+
+    <select id="selectWithdrawals" resultType="map">
+        SELECT withdrawal_id AS id, withdrawal_id AS withdrawalId, withdrawal_no AS withdrawalNo,
+               amount, fee_rate AS feeRate, fee_amount AS feeAmount, COALESCE(net_amount,amount) AS netAmount,
+               CAST(amount AS CHAR) AS price, CONCAT(CASE WHEN EXISTS(SELECT 1 FROM live_income_withdrawal liw WHERE liw.withdrawal_id=auc_withdrawal.withdrawal_id) THEN '个人直播收入 · ' WHEN EXISTS(SELECT 1 FROM auc_shop_fund_withdrawal sw WHERE sw.withdrawal_id=auc_withdrawal.withdrawal_id) THEN '店铺货款 · ' ELSE '' END, bank_name, ' · ', bank_account_masked) AS title,
+               CONCAT(CASE status
+                   WHEN 'pending' THEN '待审核'
+                   WHEN 'approved' THEN '待打款'
+                   WHEN 'paid' THEN '已打款'
+                   WHEN 'rejected' THEN '已驳回'
+                   WHEN 'closed' THEN '已关闭'
+                   ELSE status END, ' · 手续费￥', fee_amount, ' · 到账￥', COALESCE(net_amount,amount), ' · ', DATE_FORMAT(created_at,'%Y-%m-%d %H:%i')) AS meta,
+               status, reject_reason AS rejectReason, created_at AS createdAt
+        FROM auc_withdrawal WHERE user_id=#{userId} ORDER BY created_at DESC
+    </select>
+
+    <select id="selectMemberProgress" resultType="map">
+        SELECT
+          (SELECT COUNT(*) FROM auc_goods g JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+            WHERE m.user_id=#{userId} AND g.audit_status='approved') AS publishedCount,
+          (SELECT COALESCE(SUM(i.quantity),0) FROM auc_order_item i JOIN auc_order o ON o.order_id=i.order_id
+            JOIN auc_merchant m ON m.merchant_id=o.merchant_id
+            WHERE m.user_id=#{userId} AND o.user_id != #{userId} AND o.order_type NOT IN ('live_gift_recharge','live_gift_bag') AND o.status IN ('received','completed')) AS soldCount
+    </select>
+
+    <select id="selectMineStats" resultType="map">
+        SELECT u.user_id AS userId, u.phone, u.nickname, u.avatar, u.real_name AS realName, u.gender,
+          u.profile_intro AS profileIntro, u.balance, u.frozen_balance AS frozenBalance,
+          (SELECT COUNT(*) FROM auc_favorite f WHERE f.user_id=u.user_id) AS favoriteCount,
+          (SELECT COUNT(*) FROM auc_follow f WHERE f.user_id=u.user_id) AS followingCount,
+          (SELECT COUNT(*) FROM auc_follow f WHERE f.target_type='user' AND f.target_id=u.user_id) AS followerCount,
+          (SELECT COUNT(*) FROM auc_post p WHERE p.user_id=u.user_id AND p.status='published') AS postCount,
+          (SELECT COUNT(*) FROM auc_order o WHERE o.user_id=u.user_id AND o.order_type NOT IN ('live_gift_recharge','live_gift_bag') AND o.status='pending_payment') AS pendingPayment,
+          (SELECT COUNT(*) FROM auc_order o WHERE o.user_id=u.user_id AND o.order_type NOT IN ('live_gift_recharge','live_gift_bag') AND o.status IN ('paid','pending_shipment')) AS pendingShipment,
+          (SELECT COUNT(*) FROM auc_order o WHERE o.user_id=u.user_id AND o.status='shipped') AS pendingReceipt,
+          (SELECT COUNT(*) FROM auc_order o WHERE o.user_id=u.user_id AND o.status='received') AS pendingReview
+        FROM auc_user u WHERE u.user_id=#{userId}
+    </select>
+
+    <select id="selectDashboardStats" resultType="map">
+        SELECT
+          (SELECT COUNT(*) FROM auc_order WHERE order_type NOT IN ('live_gift_recharge','live_gift_bag') AND DATE(created_at)=CURDATE()) AS todayOrders,
+          (SELECT COALESCE(SUM(pay_amount + CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(auction_rules,'$.refundAt'))='offset' THEN discount_amount ELSE 0 END),0) FROM auc_order WHERE order_type NOT IN ('live_gift_recharge','live_gift_bag') AND paid_at IS NOT NULL AND DATE(paid_at)=CURDATE()) AS todayGmv,
+          (SELECT COUNT(*) FROM auc_user WHERE status=1) AS activeMembers,
+          (SELECT COUNT(*) FROM auc_goods WHERE status='on_sale' AND audit_status='approved') AS onSaleGoods,
+          (SELECT COUNT(*) FROM auc_auction WHERE status='running') AS runningAuctions,
+          (SELECT COUNT(*) FROM auc_goods WHERE audit_status='pending') AS pendingGoods,
+          (SELECT COUNT(*) FROM auc_merchant WHERE status='pending') AS pendingMerchants,
+          (SELECT COUNT(*) FROM auc_withdrawal WHERE status='pending') AS pendingWithdrawals,
+          (SELECT COUNT(*) FROM auc_post WHERE status='pending') AS pendingPosts
+    </select>
+
+    <select id="selectDashboardTrend" resultType="map">
+        SELECT DATE_FORMAT(days.day, '%m-%d') AS day,
+               COUNT(o.order_id) AS orders, COALESCE(SUM(CASE WHEN o.paid_at IS NOT NULL THEN o.pay_amount + CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(o.auction_rules,'$.refundAt'))='offset' THEN o.discount_amount ELSE 0 END ELSE 0 END),0) AS gmv
+        FROM (
+          SELECT CURDATE() - INTERVAL seq DAY AS day FROM (
+            SELECT 0 seq UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
+          ) n
+        ) days LEFT JOIN auc_order o ON DATE(o.created_at)=days.day AND o.order_type NOT IN ('live_gift_recharge','live_gift_bag')
+        GROUP BY days.day ORDER BY days.day
+    </select>
+
+    <select id="selectRecentOrders" resultType="map">
+        SELECT o.order_id AS orderId, o.order_no AS orderNo, u.nickname, i.title,
+               o.status, o.pay_amount AS payAmount, o.created_at AS createdAt
+        FROM auc_order o JOIN auc_user u ON u.user_id=o.user_id JOIN auc_order_item i ON i.order_id=o.order_id
+        WHERE o.order_type NOT IN ('live_gift_recharge','live_gift_bag')
+        ORDER BY o.created_at DESC LIMIT 8
+    </select>
+
+    <!-- 下列动态标识符只接收 AuctionAdminService 白名单注册表生成的值。 -->
+    <select id="selectAdminResource" parameterType="map" resultType="map">
+        SELECT ${columns} FROM ${table}
+        <where>
+          1=1
+          <if test="table == 'auc_user'">AND phone &lt;&gt; 'platform:official'</if>
+          <if test="table == 'auc_order'">AND order_type NOT IN ('live_gift_recharge','live_gift_bag')</if>
+          <if test="table == 'auc_post' and (status == null or status == '')">AND status &lt;&gt; 'deleted'</if>
+          <if test="platformShop == true">
+            <choose>
+              <when test="table == 'auc_auction'">AND goods_id IN (SELECT goods_id FROM auc_goods WHERE merchant_id=(SELECT merchant_id FROM auc_platform_shop WHERE shop_id=1))</when>
+              <otherwise>AND merchant_id=(SELECT merchant_id FROM auc_platform_shop WHERE shop_id=1)</otherwise>
+            </choose>
+          </if>
+          <if test="statusColumn != null and statusColumn != '' and status != null and status != ''">
+            AND ${statusColumn}=#{status}
+          </if>
+          <if test="typeColumn != null and typeColumn != '' and type != null and type != ''">
+            AND ${typeColumn}=#{type}
+          </if>
+          <if test="keyword != null and keyword != '' and keywordColumns != null">
+            AND (
+              <foreach collection="keywordColumns" item="column" separator=" OR ">
+                ${column} LIKE CONCAT('%', #{keyword}, '%')
+              </foreach>
+            )
+          </if>
+        </where>
+        ORDER BY ${orderBy}
+    </select>
+
+    <select id="selectAdminResourceById" parameterType="map" resultType="map">
+        SELECT ${columns} FROM ${table} WHERE ${pk}=#{id} LIMIT 1
+    </select>
+
+    <insert id="insertAdminResource" parameterType="map" useGeneratedKeys="true" keyProperty="generatedId">
+        INSERT INTO ${table}
+        (<foreach collection="fields" item="field" separator=",">${field.name}</foreach>)
+        VALUES
+        (<foreach collection="fields" item="field" separator=",">#{field.value}</foreach>)
+    </insert>
+
+    <update id="updateAdminResource" parameterType="map">
+        UPDATE ${table} SET
+        <foreach collection="fields" item="field" separator=",">${field.name}=#{field.value}</foreach>
+        <if test="table == 'auc_goods'">, version = version + 1</if>
+        WHERE ${pk}=#{id}
+        <if test="table == 'auc_post'">AND status &lt;&gt; 'deleted'</if>
+    </update>
+
+    <delete id="deleteAdminResource" parameterType="map">
+        DELETE FROM ${table} WHERE ${pk}=#{id}
+    </delete>
+    <select id="selectLiveMerchantForHost" resultType="map">
+      SELECT m.merchant_id AS merchantId,m.user_id AS userId,m.name FROM live_room r
+      LEFT JOIN live_official_room b ON b.room_id=r.id
+      LEFT JOIN auc_platform_shop p ON p.shop_id=1 AND p.merchant_id=b.merchant_id
+      LEFT JOIN live_room_store_owner s ON s.room_id=r.id
+      JOIN auc_merchant m ON (b.room_id IS NOT NULL AND m.merchant_id=p.merchant_id AND m.user_id=p.user_id)
+        OR (b.room_id IS NULL AND m.user_id=COALESCE(s.owner_user_id,r.host_user_id))
+      WHERE r.id=#{roomId} AND r.host_user_id=#{userId} AND r.status IN ('draft','preview','live') AND m.status='approved'
+      <if test="goodsId != null">AND EXISTS (SELECT 1 FROM auc_goods g WHERE g.goods_id=#{goodsId} AND g.merchant_id=m.merchant_id)</if>
+      ORDER BY m.merchant_id DESC LIMIT 1 FOR UPDATE
+    </select>
+    <select id="selectPlatformShop" resultType="map">
+      SELECT m.merchant_id AS merchantId,m.user_id AS userId,m.name,m.logo,m.cover_image AS coverImage,m.video_url AS videoUrl,
+        m.introduction,m.contact_name AS contactName,m.contact_phone AS contactPhone,m.region,m.status,
+        u.balance,u.frozen_balance AS frozenBalance
+      FROM auc_platform_shop p JOIN auc_merchant m ON m.merchant_id=p.merchant_id
+      JOIN auc_user u ON u.user_id=p.user_id AND m.user_id=p.user_id WHERE p.shop_id=1
+    </select>
+    <select id="selectMerchantOptions" resultType="map">
+      SELECT m.merchant_id AS merchantId,m.name,m.logo,
+        EXISTS(SELECT 1 FROM auc_platform_shop p WHERE p.merchant_id=m.merchant_id) AS official
+      FROM auc_merchant m WHERE m.status='approved' AND m.user_id IS NOT NULL ORDER BY official DESC,m.merchant_id DESC
+    </select>
+    <select id="selectAuctionGoodsOptions" resultType="map">
+      SELECT g.goods_id AS goodsId,g.title,g.cover_image AS image,g.price,g.stock,g.merchant_id AS merchantId,m.name AS merchantName,
+        g.trade_terms AS tradeTerms FROM auc_goods g JOIN auc_merchant m ON m.merchant_id=g.merchant_id
+      WHERE g.goods_type='auction' AND g.audit_status='approved' AND g.status='on_sale' AND g.storefront_hidden=0 AND g.stock&gt;0 AND m.status='approved'
+        AND m.user_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM auc_auction a WHERE a.goods_id=g.goods_id)
+      <if test="merchantId != null">AND g.merchant_id=#{merchantId}</if>
+      <if test="platformShop == true">AND g.merchant_id=(SELECT merchant_id FROM auc_platform_shop WHERE shop_id=1)</if>
+      <if test="keyword != null and keyword != ''">AND (g.title LIKE CONCAT('%',#{keyword},'%') OR m.name LIKE CONCAT('%',#{keyword},'%'))</if>
+      ORDER BY g.goods_id DESC
+    </select>
+    <update id="convertGoodsToAuction">
+      UPDATE auc_goods SET goods_type='auction',status='draft',audit_status='pending',version=version+1,updated_at=NOW()
+      WHERE goods_id=#{goodsId} AND merchant_id=#{merchantId} AND goods_type='normal' AND stock&gt;0
+    </update>
+    <update id="updateStorefrontVisibility">
+      UPDATE auc_goods SET storefront_hidden=#{hidden},version=version+1,updated_at=NOW() WHERE goods_id=#{goodsId}
+    </update>
+
+    <select id="selectGoodsSkus" resultType="map">
+        SELECT sku_id AS skuId,goods_id AS goodsId,group_type AS groupType,COALESCE(option_name,spec_text) AS optionName,
+               spec_text AS specText,size_text AS sizeText,image,CAST(price AS CHAR) AS price,stock,active,sort_no AS sortNo
+        FROM auc_goods_sku WHERE goods_id=#{goodsId} AND active=1 ORDER BY sort_no,sku_id
+    </select>
+    <select id="selectGoodsSku" resultType="map">
+        SELECT sku_id AS skuId,group_type AS groupType,COALESCE(option_name,spec_text) AS optionName,
+               spec_text AS specText,size_text AS sizeText,image,price,stock,active FROM auc_goods_sku WHERE goods_id=#{goodsId} AND sku_id=#{skuId} FOR UPDATE
+    </select>
+    <select id="countOpenGoodsOrders" resultType="int">
+        SELECT COUNT(*) FROM auc_order_item i JOIN auc_order o ON o.order_id=i.order_id
+        WHERE i.goods_id=#{goodsId} AND o.status NOT IN ('cancelled','refunded','completed','received')
+    </select>
+    <update id="retireGoodsSkus">UPDATE auc_goods_sku SET active=0 WHERE goods_id=#{goodsId}</update>
+    <insert id="insertGoodsSku" useGeneratedKeys="true" keyProperty="skuId">
+        INSERT INTO auc_goods_sku (goods_id,group_type,option_name,spec_text,size_text,image,price,stock,sort_no)
+        VALUES (#{goodsId},#{groupType},#{optionName},#{specText},#{sizeText},#{image},#{price},#{stock},#{sortNo})
+    </insert>
+    <update id="updateGoodsSku">
+        UPDATE auc_goods_sku SET group_type=#{groupType},option_name=#{optionName},spec_text=#{specText},<if test="sizeText != null">size_text=#{sizeText},</if><if test="image != null">image=#{image},</if>price=#{price},stock=#{stock},sort_no=#{sortNo},active=1 WHERE goods_id=#{goodsId} AND sku_id=#{skuId}
+    </update>
+    <update id="syncGoodsSkuMode">
+        UPDATE auc_goods SET has_skus=#{enabled},version=version+1,
+        status=CASE WHEN stock=0 AND status='on_sale' THEN 'sold_out' WHEN stock&gt;0 AND status='sold_out' THEN 'on_sale' ELSE status END
+        WHERE goods_id=#{goodsId}
+    </update>
+    <update id="decreaseSkuStock">
+        UPDATE auc_goods_sku SET stock=stock-#{quantity} WHERE goods_id=#{goodsId} AND sku_id=#{skuId} AND active=1 AND stock&gt;=#{quantity}
+    </update>
+    <update id="increaseSkuStock">
+        UPDATE auc_goods_sku SET stock=stock+#{quantity} WHERE goods_id=#{goodsId} AND sku_id=#{skuId}
+    </update>
+    <update id="restoreSkuGoodsStock">
+        UPDATE auc_goods SET stock=(SELECT COALESCE(SUM(stock),0) FROM auc_goods_sku WHERE goods_id=#{goodsId} AND active=1),
+        sales=GREATEST(sales-#{quantity},0),version=version+1,
+        status=CASE WHEN status='sold_out' AND stock&gt;0 THEN 'on_sale' ELSE status END WHERE goods_id=#{goodsId}
+    </update>
+
+</mapper>

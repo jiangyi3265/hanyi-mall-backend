@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ruoyi.auction.mapper.GoodsTranslationMapper">
+  <select id="publicGoods" resultType="map">
+    SELECT g.goods_id AS goodsId,g.title,g.subtitle,g.description,g.material,
+      g.size_text AS sizeText,g.art_category AS artCategory,g.scene_text AS sceneText,g.subject_text AS subjectText,
+      <!-- Only shown (and so only worth paying for) when the item is excluded from 7-day returns; a JSON null would unquote to 'null'. -->
+      CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(g.trade_terms,'$.returnPolicy'))='excluded'
+        THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(g.trade_terms,'$.returnReason')),'null') END AS returnReason
+    FROM auc_goods g
+    WHERE g.audit_status='approved' AND g.storefront_hidden=0 AND g.status IN ('on_sale','sold_out','off_sale')
+    <choose>
+      <when test="ids != null">AND g.goods_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND g.goods_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY g.goods_id LIMIT 40
+  </select>
+  <select id="publicContent" resultType="map">
+    <!-- Published rows only, whoever submitted them: drafts, rejected and offline copy never reaches the provider or the daily budget. -->
+    SELECT c.content_id AS contentId,c.title,c.summary,c.author,c.location,c.content
+    FROM auc_content c
+    WHERE c.status='published'
+    <choose>
+      <when test="ids != null">AND c.content_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND c.content_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY c.content_id LIMIT 40
+  </select>
+  <select id="publicArtists" resultType="map">
+    <!-- Same visibility as selectArtists(publicOnly): a hidden artist is never sent out. -->
+    SELECT a.artist_id AS artistId,a.name,a.title,a.artist_type AS artistType,a.introduction
+    FROM auc_artist a
+    WHERE a.status=1
+    <choose>
+      <when test="ids != null">AND a.artist_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND a.artist_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY a.artist_id LIMIT 40
+  </select>
+  <select id="publicMerchants" resultType="map">
+    <!-- Approved shops only. Contact name, phone, licence and rejection notes are never selected. -->
+    SELECT m.merchant_id AS merchantId,m.name,m.region,m.introduction
+    FROM auc_merchant m
+    WHERE m.status='approved'
+    <choose>
+      <when test="ids != null">AND m.merchant_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND m.merchant_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY m.merchant_id LIMIT 40
+  </select>
+  <select id="publicPosts" resultType="map">
+    <!-- Published posts only; pending and rejected posts stay out of the queue until review lets them through. -->
+    SELECT p.post_id AS postId,u.nickname AS author,p.content
+    FROM auc_post p JOIN auc_user u ON u.user_id=p.user_id
+    WHERE p.status='published'
+    <choose>
+      <when test="ids != null">AND p.post_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND p.post_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY p.post_id LIMIT 40
+  </select>
+  <select id="publicComments" resultType="map">
+    <!-- A comment is public only while it is visible and its post is published. -->
+    SELECT c.comment_id AS commentId,c.content
+    FROM auc_comment c JOIN auc_post p ON p.post_id=c.post_id
+    WHERE c.status=1 AND p.status='published'
+    <choose>
+      <when test="ids != null">AND c.comment_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></when>
+      <otherwise>AND c.comment_id &gt; #{afterId}</otherwise>
+    </choose>
+    ORDER BY c.comment_id LIMIT 40
+  </select>
+  <select id="cached" resultType="map">
+    SELECT source_hash AS hash,source_text AS source,translated_text AS translated,provider_note AS note,status
+    FROM auc_goods_translation WHERE source_hash IN
+    <foreach collection="hashes" item="hash" open="(" separator="," close=")">#{hash}</foreach>
+  </select>
+  <insert id="enqueue">
+    <!-- A row the background sweep inserted first must still be promoted when a visitor opens that product, so this cannot stay INSERT IGNORE.
+         Nothing changes for a re-sweep at priority 0, which keeps updated_at (and the queue position) untouched. seq=0 means legacy, unfilled. -->
+    <!-- text_kind only ever moves copy -> name. When it does, the cached English came from the product-copy prompt, so the row goes back
+         to pending (clearing the lease, so an in-flight copy translation cannot land on it). MySQL applies these assignments left to right:
+         status, attempts, retry_at and lease_token must read the old text_kind, so text_kind is assigned last. -->
+    INSERT INTO auc_goods_translation (source_hash,source_text,seq,priority,text_kind) VALUES (#{hash},#{source},#{seq},#{priority},#{kind})
+    ON DUPLICATE KEY UPDATE priority=GREATEST(priority,VALUES(priority)),seq=IF(seq=0,VALUES(seq),LEAST(seq,VALUES(seq))),
+      status=IF(text_kind&lt;&gt;'name' AND VALUES(text_kind)='name','pending',status),
+      attempts=IF(text_kind&lt;&gt;'name' AND VALUES(text_kind)='name',0,attempts),
+      retry_at=IF(text_kind&lt;&gt;'name' AND VALUES(text_kind)='name',NULL,retry_at),
+      lease_token=IF(text_kind&lt;&gt;'name' AND VALUES(text_kind)='name',NULL,lease_token),
+      text_kind=IF(VALUES(text_kind)='name','name',text_kind)
+  </insert>
+  <select id="pending" resultType="map">
+    <!-- priority first: what a visitor is reading now outranks the whole backlog. seq breaks ties inside one batch so a product
+         finishes title, subtitle and the short parameters before its long description, instead of ordering by SHA-256. -->
+    SELECT source_hash AS hash,source_text AS source,text_kind AS kind FROM auc_goods_translation
+    WHERE (status IN ('pending','failed') OR (status='processing' AND retry_at &lt;= NOW()))
+      AND attempts &lt; 5 AND (retry_at IS NULL OR retry_at &lt;= NOW())
+    ORDER BY priority DESC,updated_at,seq,source_hash LIMIT 8
+  </select>
+  <update id="claim">
+    UPDATE auc_goods_translation SET status='processing',lease_token=#{lease},attempts=attempts+1,retry_at=DATE_ADD(NOW(),INTERVAL 10 MINUTE)
+    WHERE source_hash=#{hash} AND attempts &lt; 5
+      AND (status IN ('pending','failed') OR (status='processing' AND retry_at &lt;= NOW()))
+      AND (retry_at IS NULL OR retry_at &lt;= NOW())
+  </update>
+  <update id="finish">
+    UPDATE auc_goods_translation SET status='ready',translated_text=#{text},provider_note=#{note},retry_at=NULL,lease_token=NULL
+    WHERE source_hash=#{hash} AND lease_token=#{lease}
+  </update>
+  <update id="fail">
+    UPDATE auc_goods_translation SET status='failed',retry_at=DATE_ADD(NOW(),INTERVAL 30 MINUTE),lease_token=NULL
+    WHERE source_hash=#{hash} AND lease_token=#{lease}
+  </update>
+  <update id="skip">
+    <!-- Truncated, refused or echoed back verbatim: retrying the identical text cannot change the answer, so close the job for good. -->
+    UPDATE auc_goods_translation SET status='skipped',provider_note=#{note},retry_at=NULL,lease_token=NULL
+    WHERE source_hash=#{hash} AND lease_token=#{lease}
+  </update>
+  <update id="defer">
+    <!-- Undo the attempt the claim added: a wrong key or a provider outage must never consume the five tries a text gets. -->
+    UPDATE auc_goods_translation SET status='pending',attempts=GREATEST(attempts-1,0),retry_at=DATE_ADD(NOW(),INTERVAL #{seconds} SECOND),lease_token=NULL
+    WHERE source_hash=#{hash} AND lease_token=#{lease}
+  </update>
+  <update id="revive">
+    <!-- Automatic escape hatch: rows that burned all five attempts before the credentials were fixed come back on their own.
+         'processing' is included on purpose: a restart during the fifth claim leaves the row processing with attempts=5, which
+         pending() excludes (attempts &lt; 5) and a 'failed'-only rescue would strand forever. After #{hours} the lease is long dead. -->
+    UPDATE auc_goods_translation SET status='pending',attempts=0,retry_at=NULL,lease_token=NULL
+    WHERE status IN ('failed','processing') AND attempts &gt;= 5 AND updated_at &lt;= DATE_SUB(NOW(),INTERVAL #{hours} HOUR)
+  </update>
+  <insert id="ensureUsage">INSERT IGNORE INTO auc_translation_usage (usage_day) VALUES (CURRENT_DATE())</insert>
+  <update id="reserveUsage">
+    UPDATE auc_translation_usage SET source_characters=source_characters+#{characters}
+    WHERE usage_day=CURRENT_DATE() AND source_characters+#{characters} &lt;= #{limit}
+  </update>
+  <update id="releaseUsage">
+    <!-- The ceiling meters stored translations, not attempts: a failed call must not eat the whole day's budget.
+         A job that started just before midnight refunds to the new day; the drift is one job and self-corrects. -->
+    UPDATE auc_translation_usage SET source_characters=GREATEST(source_characters-#{characters},0) WHERE usage_day=CURRENT_DATE()
+  </update>
+</mapper>
